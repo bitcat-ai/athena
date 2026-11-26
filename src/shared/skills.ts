@@ -1,5 +1,5 @@
 export type SkillAvailability = 'usable' | 'unavailable';
-export type SkillSource = 'workspace' | 'global' | 'provider';
+export type SkillSource = 'workspace' | 'global' | 'provider' | 'athena';
 
 export type ProviderSkillCapability = 'supported' | 'unsupported' | 'unavailable';
 export type ProviderSkillDiscoveryStatus = 'ready' | 'empty' | 'unsupported' | 'unavailable' | 'malformed';
@@ -55,6 +55,7 @@ export interface SkillUsage {
 }
 
 export interface WorkspaceSkill {
+  libraryScope?: 'project' | 'user';
   name: string;
   description?: string;
   source: SkillSource;

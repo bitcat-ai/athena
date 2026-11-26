@@ -33,6 +33,11 @@ function metadata(header: string): { name: string; description: string } | undef
   return { name, description: description.trim() };
 }
 
+export function skillMetadata(contents: string) {
+  const parsed = HEADER.exec(contents);
+  return parsed ? metadata(parsed[1]) : undefined;
+}
+
 function inside(child: string, parent: string): boolean {
   return child === parent || child.startsWith(`${parent}${path.sep}`);
 }
@@ -72,8 +77,7 @@ async function scanRoot(root: string, source: SkillSource, strictRoot: string): 
       if (!info.isFile()) throw Object.assign(new Error(), { code: 'ENOENT' });
       if (info.size > MAX_ENTRY_BYTES) { base.diagnostics.push(diagnostic('oversized-entry', 'SKILL.md exceeds the 12KB limit.')); skills.push(base); continue; }
       const content = await readFile(realEntry);
-      const parsed = HEADER.exec(content.toString('utf8'));
-      const infoMetadata = parsed && metadata(parsed[1]);
+      const infoMetadata = skillMetadata(content.toString('utf8'));
       if (!infoMetadata) { base.diagnostics.push(diagnostic('invalid-metadata', 'SKILL.md metadata must include a valid name and description.')); skills.push(base); continue; }
       base.name = infoMetadata.name;
       base.description = infoMetadata.description;

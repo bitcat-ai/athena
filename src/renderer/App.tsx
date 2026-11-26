@@ -1934,6 +1934,9 @@ export default function App() {
           {settingsTab === 'skills' && (
             <Tabs.Panel id="skills">
               <SkillsSettings
+                key={settings.workspace}
+                busy={busy}
+                conversationId={conversationId}
                 local={skills ?? []}
                 provider={providerSkills}
                 discovery={providerSkillDiscovery}

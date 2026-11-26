@@ -256,6 +256,10 @@ export class AcpSession implements AgentSession {
             ],
           }
         : {}),
+      // Standalone registrations remain in the native files. Only Athena's per-session bridge is active here.
+      mcp: Object.fromEntries(
+        Object.keys({ ...nativeConfig.mcp, ...config.mcp }).map((name) => [name, { enabled: false }]),
+      ),
       share: 'disabled',
       agent: {
         ...config.agent,

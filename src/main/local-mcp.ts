@@ -2,7 +2,14 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import JSON5 from 'json5';
+import { DirectMcp } from './direct-mcp';
+import { ensureReadablePath } from './integration-files';
+import { nativeLocations, configEntries, decodeNative, encodeNative } from './native-integrations';
+import {
+  integrationTargets,
+  type McpDefinition,
+  type IntegrationScope,
+} from '../shared/integration-library';
 import { CodexSession, toolEventInput } from './agents';
 import type { ApprovalRequest, BrowserTool, ToolResult } from '../shared/types';
 import type { LocalMcpServer, LocalMcpState } from '../shared/local-mcp';
@@ -13,6 +20,11 @@ const object = (value: unknown): value is ObjectValue =>
 type Transport = Pick<CodexSession, 'requestMcp' | 'close'>;
 interface Entry {
   view: LocalMcpServer;
+  definition?: McpDefinition | (() => Promise<McpDefinition>);
+  direct?: DirectMcp;
+  managed?: boolean;
+  nativeCli?: keyof typeof integrationTargets;
+  nativeConfig?: () => Promise<ObjectValue>;
   config: ObjectValue;
   client?: Transport;
   thread?: string;
@@ -67,6 +79,18 @@ export class LocalMcp {
       enabled: string[];
       review?: string[];
       changed?: () => void;
+      httpFetch?: typeof fetch;
+      managed?: () => Promise<
+        {
+          id: string;
+          name: string;
+          scope: IntegrationScope;
+          transport: McpDefinition['transport'];
+          definition: () => Promise<McpDefinition>;
+          nativeCli?: keyof typeof integrationTargets;
+          nativeConfig?: () => Promise<ObjectValue>;
+        }[]
+      >;
       createClient?: () => Transport;
     },
   ) {}
@@ -90,7 +114,7 @@ export class LocalMcp {
         ...(uncertain ? { needsReview: true } : {}),
       })),
       diagnostics: [...this.diagnostics],
-      available: Boolean(this.options.executablePath || this.options.createClient),
+      available: true,
     };
   }
 
@@ -98,25 +122,48 @@ export class LocalMcp {
     this.close();
     this.entries.clear();
     this.diagnostics = [];
-    const add = (source: string, location: string, configs: unknown, native = false) => {
+    const add = (
+      source: string,
+      location: string,
+      configs: unknown,
+      native = false,
+      cli?: keyof typeof integrationTargets,
+    ) => {
       if (!object(configs)) return;
       for (const [name, raw] of Object.entries(configs)) {
         if (!name || name.length > 200 || !object(raw)) continue;
-        const config = this.config(raw, native);
-        if (!config) {
+        let config = this.config(raw, native);
+        let definition: McpDefinition | undefined;
+        if (cli) {
+          try {
+            definition = decodeNative(cli, raw);
+            if (!native) {
+              try {
+                config = encodeNative('codex', definition);
+              } catch {
+                config = undefined;
+              } // The SDK can preserve fields the native Codex transport cannot express.
+            }
+          } catch {
+            if (!native) config = undefined;
+          }
+        }
+        if (!config && !definition) {
           this.diagnostics.push(`${source} · ${name}：连接配置不受支持`);
           continue;
         }
         const id = createHash('sha256').update(`${location}\0${name}`).digest('hex').slice(0, 20);
         this.entries.set(id, {
-          config,
+          config: config ?? {},
+          definition,
+          managed: !config && !!definition,
           uncertain: this.options.review?.includes(id),
           view: {
             id,
             name,
             source,
             location,
-            transport: config.url ? 'http' : 'stdio',
+            transport: definition?.transport ?? (config?.url ? 'http' : 'stdio'),
             enabled: this.options.enabled.includes(id),
             status: 'discovered',
           },
@@ -140,47 +187,60 @@ export class LocalMcp {
               object(layer.config?.mcp_servers) ? layer.config.mcp_servers : {},
             ),
         );
-        add('Codex', path.join(home, '.codex/config.toml'), configs, true);
+        add('Codex', path.join(home, '.codex/config.toml'), configs, true, 'codex');
       } catch {
         this.diagnostics.push('Codex：无法读取本机 MCP 配置，请检查 CLI');
       } finally {
         client.close();
       }
     }
-    const kimiHome = (!this.options.home && process.env.KIMI_CODE_HOME) || path.join(home, '.kimi-code');
-    const files = [
-      ['Kimi',path.join(kimiHome,'mcp.json')],
-      ['Kimi · 项目',path.join(this.options.workspace,'.kimi-code/mcp.json')],
-      ['Claude', path.join(home, '.claude.json')],
-      ['Claude · 项目', path.join(this.options.workspace, '.mcp.json')],
-      ['Cursor', path.join(home, '.cursor/mcp.json')],
-      ['Cursor · 项目', path.join(this.options.workspace, '.cursor/mcp.json')],
-      ['Gemini', path.join(home, '.gemini/settings.json')],
-      ['Gemini · 项目', path.join(this.options.workspace, '.gemini/settings.json')],
-      ['OpenCode', path.join(home, '.config/opencode/opencode.json')],
-      ['OpenCode', path.join(home, '.config/opencode/opencode.jsonc')],
-      ['OpenCode · 项目', path.join(this.options.workspace, 'opencode.json')],
-      ['OpenCode · 项目', path.join(this.options.workspace, 'opencode.jsonc')],
-    ];
+    const locations = nativeLocations(
+      this.options.workspace,
+      home,
+      this.options.home ? {} : process.env,
+    );
     await Promise.all(
-      files.map(async ([source, filename]) => {
+      locations.map(async (loc) => {
+        if (loc.cli === 'codex' && (this.options.executablePath || this.options.createClient))
+          return;
+        const source =
+          (loc.cli === 'claude'
+            ? 'Claude'
+            : loc.cli === 'gemini'
+              ? 'Gemini'
+              : integrationTargets[loc.cli]) + (loc.scope === 'project' ? ' · 项目' : '');
+        const location =
+          loc.keys[0] === 'projects' ? loc.file + '#' + this.options.workspace : loc.file;
         try {
-          const text = await readFile(filename, 'utf8');
-          if (Buffer.byteLength(text) > 2 * 1024 * 1024) throw new Error();
-          const value = JSON5.parse(text);
-          add(source, filename, value.mcpServers ?? value.mcp);
-          if (source === 'Claude')
-            add(
-              'Claude · 项目',
-              `${filename}#${this.options.workspace}`,
-              value.projects?.[this.options.workspace]?.mcpServers,
-            );
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-            this.diagnostics.push(`${source}：无法读取 ${filename}`);
+          await ensureReadablePath(loc.root, loc.file);
+          const contents = await readFile(loc.file, 'utf8');
+          if (Buffer.byteLength(contents) > 2 * 1024 * 1024) throw new Error();
+          add(source, location, configEntries(loc, contents), loc.cli === 'codex', loc.cli);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT')
+            this.diagnostics.push(source + '：无法读取 ' + loc.file);
         }
       }),
     );
+    for (const item of (await this.options.managed?.()) ?? []) {
+      this.entries.set(item.id, {
+        definition: item.definition,
+        managed: true,
+        nativeCli: item.nativeCli,
+        nativeConfig: item.nativeConfig,
+        config: {},
+        uncertain: this.options.review?.includes(item.id),
+        view: {
+          id: item.id,
+          name: item.name,
+          source: 'Athena',
+          location: item.scope === 'project' ? '当前项目' : '本机用户',
+          transport: item.transport,
+          enabled: this.options.enabled.includes(item.id),
+          status: 'discovered',
+        },
+      });
+    }
     this.options.changed?.();
     return this.state();
   }
@@ -247,60 +307,90 @@ export class LocalMcp {
   }
 
   private async connect(entry: Entry): Promise<void> {
-    if (entry.client && entry.thread && entry.tools) return;
+    if (entry.tools && (entry.direct || (entry.client && entry.thread))) return;
     if (entry.connecting) return entry.connecting;
-    const client = this.client();
+    if (entry.nativeCli && entry.nativeCli !== 'codex')
+      throw new Error(
+        '此定义含 ' + integrationTargets[entry.nativeCli] + ' 专属设置，请在其原生 CLI 中使用',
+      );
+    const direct =
+      !entry.nativeCli &&
+      entry.definition &&
+      (entry.managed || (!this.options.executablePath && !this.options.createClient))
+        ? new DirectMcp(this.options.httpFetch)
+        : undefined;
+    const client = direct ? undefined : this.client();
+    entry.direct = direct;
     entry.client = client;
     entry.view.status = 'connecting';
     entry.view.message = undefined;
     this.options.changed?.();
     const pending = (async () => {
       try {
-        const started = await client.requestMcp('thread/start', {
-          cwd: this.options.workspace,
-          ephemeral: true,
-          sandbox: 'read-only',
-          approvalPolicy: 'never',
-          config: { mcp_servers: { [entry.view.name]: entry.config } },
-          developerInstructions: 'MCP connection only. No model turn.',
-        });
-        if (entry.client !== client || typeof started.thread?.id !== 'string') throw new Error();
-        const threadId = started.thread.id;
-        const result = await client.requestMcp('mcpServerStatus/list', {
-          threadId,
-          serverName: entry.view.name,
-          detail: 'toolsAndAuthOnly',
-        });
-        const server = result.data?.find((item: any) => item.name === entry.view.name);
-        if (entry.client !== client) throw new Error();
-        if (
-          server?.runtimeStatus === 'authenticationRequired' ||
-          server?.authStatus === 'notLoggedIn'
-        )
-          throw new Error('此 MCP 需要登录，请先在 Codex 中配置并登录此服务，再从 Codex 来源连接');
-        if (server?.runtimeStatus !== 'connected' || !object(server.tools) || server.toolsError)
-          throw new Error();
-        entry.thread = threadId;
-        entry.tools = Object.fromEntries(
-          Object.values(server.tools)
-            .filter(
-              (tool: any) =>
-                object(tool) && typeof tool.name === 'string' && object(tool.inputSchema),
-            )
-            .map((tool: any) => [tool.name, tool]),
-        );
+        if (direct) {
+          const definition =
+            typeof entry.definition === 'function' ? await entry.definition() : entry.definition!;
+          const catalog = await direct.connect(definition, this.options.workspace);
+          if (entry.direct !== direct) throw new Error('MCP 连接已停止');
+          entry.tools = catalog;
+        } else {
+          const started = await client!.requestMcp('thread/start', {
+            cwd: this.options.workspace,
+            ephemeral: true,
+            sandbox: 'read-only',
+            approvalPolicy: 'never',
+            config: {
+              mcp_servers: {
+                [entry.view.name]: entry.nativeConfig ? await entry.nativeConfig() : entry.config,
+              },
+            },
+            developerInstructions: 'MCP connection only. No model turn.',
+          });
+          if (entry.client !== client || typeof started.thread?.id !== 'string') throw new Error();
+          const threadId = started.thread.id;
+          const result = await client!.requestMcp('mcpServerStatus/list', {
+            threadId,
+            serverName: entry.view.name,
+            detail: 'toolsAndAuthOnly',
+          });
+          const server = result.data?.find((item: any) => item.name === entry.view.name);
+          if (entry.client !== client) throw new Error();
+          if (
+            server?.runtimeStatus === 'authenticationRequired' ||
+            server?.authStatus === 'notLoggedIn'
+          )
+            throw new Error(
+              '此 MCP 需要登录，请先在 Codex 中配置并登录此服务，再从 Codex 来源连接',
+            );
+          if (server?.runtimeStatus !== 'connected' || !object(server.tools) || server.toolsError)
+            throw new Error();
+          entry.thread = threadId;
+          entry.tools = Object.fromEntries(
+            Object.values(server.tools)
+              .filter(
+                (tool: any) =>
+                  object(tool) && typeof tool.name === 'string' && object(tool.inputSchema),
+              )
+              .map((tool: any) => [tool.name, tool]),
+          );
+        }
         entry.view.status = 'connected';
         entry.view.toolCount = Object.keys(entry.tools!).length;
         if (entry.uncertain) entry.view.message = '上次操作结果未知，请核对原服务后重新连接';
       } catch (error) {
-        client.close();
-        if (entry.client !== client) throw new Error('MCP 连接已停止');
+        client?.close();
+        direct?.close();
+        if (entry.client !== client || entry.direct !== direct) throw new Error('MCP 连接已停止');
         entry.client = undefined;
+        entry.direct = undefined;
         entry.view.status = 'error';
         entry.view.message =
-          error instanceof Error && error.message.startsWith('此 MCP 需要登录')
+          error instanceof Error &&
+          /^(此 MCP 需要登录|请设置环境变量|服务拒绝访问)/.test(error.message)
             ? error.message
-            : '连接失败，请检查原 CLI 中的服务状态';
+            : entry.managed
+              ? '连接失败，请检查启动命令或服务地址'
+              : '连接失败，请检查原 CLI 中的服务状态';
         throw new Error(entry.view.message);
       } finally {
         this.options.changed?.();
@@ -354,7 +444,11 @@ export class LocalMcp {
             '上次 MCP 操作结果未知。请核对原服务，再在设置中重新连接；当前仅允许只读查询。',
           );
         if (context.readonly) throw new Error('本轮只读，不能调用此 MCP 工具');
-        const parameters = JSON.stringify(toolEventInput('workbench_mcp_call', args.arguments), null, 2);
+        const parameters = JSON.stringify(
+          toolEventInput('workbench_mcp_call', args.arguments),
+          null,
+          2,
+        );
         if (parameters.length > 16000)
           throw new Error('MCP 参数过长，无法完整审阅，请缩小操作范围');
         if (
@@ -367,14 +461,16 @@ export class LocalMcp {
           return { text: '用户未批准，MCP 工具未执行。', isError: true };
       }
       context.signal.throwIfAborted();
-      if (!entry.client || !entry.thread) throw new Error('MCP 连接已断开');
+      if (!entry.direct && (!entry.client || !entry.thread)) throw new Error('MCP 连接已断开');
       dispatched = true;
-      const result = await entry.client.requestMcp('mcpServer/tool/call', {
-        threadId: entry.thread,
-        server: entry.view.name,
-        tool: args.tool,
-        arguments: args.arguments,
-      });
+      const result = entry.direct
+        ? await entry.direct.call(args.tool, args.arguments, context.signal)
+        : await entry.client!.requestMcp('mcpServer/tool/call', {
+            threadId: entry.thread,
+            server: entry.view.name,
+            tool: args.tool,
+            arguments: args.arguments,
+          });
       context.signal.throwIfAborted();
       const blocks = Array.isArray(result.content) ? result.content : [];
       const text = blocks
@@ -416,6 +512,8 @@ export class LocalMcp {
   }
 
   private disconnect(entry: Entry) {
+    entry.direct?.close();
+    entry.direct = undefined;
     entry.client?.close();
     entry.client = undefined;
     entry.thread = undefined;

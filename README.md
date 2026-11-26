@@ -88,7 +88,7 @@
 | 📦  | **沙箱**               | 在「设置」里创建一个或多个命名的沙箱，运行在 Coder 工作区或本机 Docker 里，对话里点名即可使用；闲置自动停止，长期不用自动删除，可标记保留。[了解沙箱 →](docs/sandboxes.md) |
 | 📨  | **消息队列**           | 任务进行中可以继续发送消息，前面的任务完成后按顺序逐条发送；排队的消息可取回编辑或移出。                                                                                   |
 | ⏺️  | **录制与共享**         | 把一段网页操作录下来交给 Agent 理解；邀请他人进入同一张页面，分别管理查看、操作和控制权。[了解共享 →](docs/shared-workspace.md)                                            |
-| 🧩  | **Skills、MCP 与命令** | 「设置」里查看本机 Skills，连接各 CLI 已配置的 MCP 服务而不改写其配置；输入 `/` 打开命令菜单（`/new`、`/model`、`/agent`、`/browser` 等）。                                |
+| 🧩  | **Skills、MCP 与命令** | 「设置」里查看本机 Skills，添加或导入 MCP 服务，按需将 Skill 包和连接定义同步到原生 CLI；输入 `/` 打开命令菜单（`/new`、`/model`、`/agent`、`/browser` 等）。                                |
 | 🤖  | **复用本机 CLI**       | 使用你已安装并登录的 Codex、Claude Code、Pi、OpenCode 等 CLI，不另设账户。各 CLI 的能力与验证范围见 [验收矩阵](docs/mainstream-cli-support.md)。                           |
 | 💬  | **飞书**               | 在飞书私聊或群聊里 @ 机器人发起任务，结果回复到原处。[了解连接 →](docs/feishu-setup.md)                                                                                    |
 

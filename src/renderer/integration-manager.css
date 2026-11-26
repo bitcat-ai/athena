@@ -1,0 +1,342 @@
+.integration-manager {
+  width: 100%;
+  max-width: 850px;
+  color: var(--foreground);
+}
+.library-header,
+.library-controls,
+.library-actions,
+.library-footer,
+.library-filters,
+.library-binding {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.library-header,
+.library-controls {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.library-header {
+  margin-bottom: 22px;
+  gap: 14px;
+}
+.library-header h3 {
+  margin: 0;
+  font-size: 23px;
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+}
+.library-header p,
+.library-form p,
+.library-muted,
+.library-form small {
+  color: var(--muted);
+  line-height: 1.55;
+  font-size: 13px;
+  margin: 4px 0;
+}
+.library-actions {
+  flex-wrap: wrap;
+}
+.library-header .button,
+.library-actions .button,
+.library-filters .button,
+.library-footer .button {
+  min-height: 32px;
+  height: 32px;
+}
+.library-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  background: var(--surface-secondary);
+  border-radius: 12px;
+  min-width: 160px;
+  flex: 1;
+  max-width: 360px;
+  padding: 0 12px;
+}
+.library-search .input {
+  background: transparent;
+  box-shadow: none;
+  padding-inline: 0;
+  width: 100%;
+  height: 34px;
+}
+.library-search:focus-within {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+.library-filters {
+  background: var(--surface-secondary);
+  border-radius: 16px;
+  gap: 0;
+  padding: 2px;
+}
+.library-filters .button {
+  height: 28px;
+  min-height: 28px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.library-filters .button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: var(--surface-shadow);
+}
+.library-count {
+  margin: 18px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.library-list,
+.library-picker {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.library-list > li,
+.library-picker > li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 0;
+  border-bottom: 1px solid var(--separator);
+}
+.library-mark {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--surface-secondary);
+}
+.library-row-main,
+.library-picker > li > div,
+.library-binding > div {
+  flex: 1;
+  min-width: 0;
+}
+.library-row-main > strong,
+.library-picker strong,
+.library-binding strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.library-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.library-meta span + span::before {
+  content: '·';
+  margin-right: 8px;
+}
+.library-state i {
+  display: inline-block;
+  vertical-align: 1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  margin-right: 4px;
+}
+.library-state.connected i {
+  background: var(--success);
+}
+.library-state.error i {
+  background: var(--danger);
+}
+.library-source summary,
+.library-row-main > small,
+.library-advanced summary {
+  font-size: 12px;
+  color: var(--muted);
+}
+.library-source summary,
+.library-advanced summary {
+  display: list-item;
+  list-style-position: inside;
+  cursor: pointer;
+  line-height: 28px;
+}
+.integration-manager code,
+.integration-dialog code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.library-empty {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  text-align: center;
+  gap: 8px;
+  padding: 32px 18px;
+  margin-top: 14px;
+  border-radius: 20px;
+  background: var(--surface-secondary);
+}
+.library-empty span {
+  font-size: 13px;
+  color: var(--muted);
+}
+.integration-dialog .modal__body {
+  min-height: 0;
+  overflow-y: auto;
+}
+.library-form {
+  display: grid;
+  gap: 15px;
+  min-width: 0;
+  padding-bottom: 2px;
+}
+.library-form > p {
+  margin: 0;
+}
+.library-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: end;
+  gap: 12px;
+}
+.library-form label,
+.library-field {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 0;
+}
+.library-form .input,
+.library-form .textarea,
+.library-form .choice-select-trigger {
+  background: var(--surface-secondary);
+  box-shadow: none;
+  width: 100%;
+  border-radius: 12px;
+}
+.library-form textarea {
+  min-height: 48px;
+  resize: vertical;
+}
+.library-footer {
+  justify-content: flex-end;
+}
+.library-advanced label {
+  margin-top: 8px;
+}
+.library-diff {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--surface-secondary);
+  display: grid;
+  gap: 6px;
+}
+.library-diff ul {
+  list-style: none;
+  max-height: 170px;
+  overflow: auto;
+  padding: 0;
+  margin: 0;
+}
+.library-diff li {
+  font:
+    12px/1.65 ui-monospace,
+    monospace;
+  overflow-wrap: anywhere;
+}
+.library-bindings {
+  margin-top: 3px;
+  border-top: 1px solid var(--separator);
+}
+.library-bindings h4 {
+  font-size: 14px;
+  margin: 14px 0 6px;
+}
+.library-binding {
+  padding: 8px 0;
+}
+.library-picker {
+  max-height: 42vh;
+  overflow: auto;
+}
+.library-picker code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.library-picker small,
+.library-binding small {
+  display: block;
+}
+@media (max-width: 650px) {
+  .library-columns {
+    grid-template-columns: 1fr;
+  }
+  .library-list > li {
+    flex-wrap: wrap;
+  }
+  .library-row-main {
+    min-width: calc(100% - 60px);
+  }
+  .library-list .library-actions {
+    margin-left: 48px;
+  }
+  .library-header {
+    align-items: flex-start;
+  }
+  .library-controls {
+    align-items: stretch;
+  }
+}
+
+.skill-view-filter {
+  width: fit-content;
+  margin-bottom: 16px;
+}
+
+.library-values {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+}
+.library-values > div {
+  padding: 5px 0;
+  border-top: 1px solid var(--separator);
+}
+.library-values dt {
+  font:
+    600 12px/1.4 ui-monospace,
+    monospace;
+}
+.library-values dd {
+  margin: 2px 0;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+  overflow-wrap: anywhere;
+}
+.library-values del,
+.library-values ins {
+  display: block;
+}
+.library-values del {
+  color: var(--muted);
+}
+.library-values ins {
+  text-decoration: none;
+}

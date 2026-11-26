@@ -96,6 +96,7 @@ import {
 import { UsageStore } from './usage';
 import { managedCodexPath, OnboardingRuntime } from './onboarding';
 import { discoverSkills } from './skill-registry';
+import { IntegrationLibrary } from './integration-library';
 import { unavailableProviderSkillDiscovery } from '../shared/provider-skills';
 import type { WorkspaceSkill, SkillUsage } from '../shared/skills';
 import { buildSkillContext, selectProviderSkills, selectSkills } from './skill-injection';
@@ -193,6 +194,8 @@ const sandboxPreviewStates = new Map<string, SandboxPreviewState>();
 let sandboxPipStates: SandboxPipState[] = [];
 const elementRequirements = new Map<string, ElementRequirement>();
 let repositoryMcp: RepositoryMcp | undefined;
+let integrationLibrary: IntegrationLibrary;
+let integrationWrite = false;
 let localMcp: LocalMcp | undefined;
 let localMcpDiscovery: Promise<LocalMcp> | undefined;
 let repositories: RepositoryService;
@@ -209,6 +212,7 @@ let active:
       session: AgentSession;
       readonly: boolean;
       analysisText?: string;
+      managedSkills: WorkspaceSkill[];
       notifications: TurnNotifications;
       requests: PendingAgentRequest[];
       cancelled: boolean;
@@ -584,13 +588,32 @@ function invalidateCliConfiguration() {
     for (const session of sessions.values()) preDiscoverySessions.add(session);
   }
 }
+async function workspaceSkills() {
+  const workspace = store.data.settings.workspace;
+  const [local, managed] = await Promise.all([
+    discoverSkills(workspace),
+    integrationLibrary.managedSkills(workspace),
+  ]);
+  const effective = new Map<string, WorkspaceSkill>();
+  for (const skill of [
+    ...local.skills.filter((s) => s.source === 'global'),
+    ...managed.filter((s) => s.libraryScope === 'user'),
+    ...local.skills.filter((s) => s.source === 'workspace'),
+    ...managed.filter((s) => s.libraryScope === 'project'),
+  ])
+    effective.set(skill.name, skill);
+  return { ...local, skills: [...effective.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+}
 async function discoverLocalMcp(refresh = false): Promise<LocalMcp> {
   if (!refresh && localMcpDiscovery) return localMcpDiscovery;
   if (!refresh && localMcp) return localMcp;
   localMcp?.close();
+  const managerWorkspace = store.data.settings.workspace;
   const manager = new LocalMcp({
-    workspace: store.data.settings.workspace,
+    workspace: managerWorkspace,
     executablePath: agents.find((agent) => agent.id === 'codex' && agent.available)?.path,
+    managed: () => integrationLibrary.managedMcp(managerWorkspace),
+    httpFetch: (url, init) => net.fetch(url instanceof URL ? url.href : url, init),
     enabled: store.data.settings.localMcpEnabled ?? [],
     review: store.data.settings.localMcpReview ?? [],
     changed: () => {
@@ -1066,6 +1089,7 @@ function getSession(
             name,
             record(args),
             active.abort.signal,
+            active.managedSkills,
           );
         if (isKnowledgeTool(name)) {
           const input = { ...record(args) };
@@ -1281,6 +1305,7 @@ async function runTurn(
       : undefined;
   const focusedSelection = !!plainSelection && (Boolean(layout) || isSelectedAppearance(text));
   assertTaskEnvironment();
+  if (integrationWrite) throw new Error('请等待集成配置保存完成');
   if (practiceRun) throw new Error('请先完成或停止录制带做');
   if (active || startingTurn) throw new Error('当前任务还在进行，请先停止或等待完成');
   assertOpenConversation(store.data.conversations, conversation);
@@ -1304,13 +1329,28 @@ async function runTurn(
     selectedSkillExpectations,
   );
   const rescannedSkills = localSkillNames.length
-    ? (await discoverSkills(store.data.settings.workspace)).skills
+    ? (await workspaceSkills()).skills
     : [];
   const selectedSkills = [
     ...selectSkills(rescannedSkills, localSkillNames),
     ...selectedProviderSkills,
   ];
-  const skillContext = buildSkillContext(selectSkills(rescannedSkills, localSkillNames));
+  const managedSkills = rescannedSkills.filter(
+    (skill) => skill.source === 'athena' && localSkillNames.includes(skill.name),
+  );
+  let skillContext = buildSkillContext(selectSkills(rescannedSkills, localSkillNames));
+  if (managedSkills.length && supportsBrowser(info.id)) {
+    skillContext +=
+      '\n所选资料库 Skill 使用 workbench_skill_read（source=library、name=所选名称）读取入口和包内相对路径资源。';
+  } else if (managedSkills.length) {
+    // Text-only sessions cannot call the host reader. Include the selected entry under their existing context limit.
+    for (const skill of managedSkills) {
+      const body = await readFile(skill.entryPath, 'utf8');
+      if ((skillContext?.length ?? 0) + body.length > 35_000)
+        throw new Error('此 Skill 超出当前 CLI 的文本上下文范围，请使用支持宿主工具的 CLI');
+      skillContext += '\n' + body;
+    }
+  }
   const skillUsage: SkillUsage[] = selectedSkills.map((skill) => ({
     name: skill.name,
     source: skill.source,
@@ -1514,6 +1554,7 @@ async function runTurn(
     messageId: assistant.id,
     session,
     readonly,
+    managedSkills,
     analysisText: recording ? '' : undefined,
     notifications,
     requests: [],
@@ -2320,7 +2361,7 @@ async function snapshot(): Promise<AppSnapshot> {
     localUser: { name: localUserName },
     settings: store.data.settings,
     agents,
-    skills: (await discoverSkills(store.data.settings.workspace)).skills,
+    skills: (await workspaceSkills()).skills,
     providerSkills: providerSkillDiscovery.skills,
     providerSkillDiscovery,
     localMcp: localMcp?.state(),
@@ -2494,6 +2535,119 @@ async function invoke(action: string, payload: unknown) {
     warmPreviewModels();
     return store.data.settings;
   }
+  if (action.startsWith('integrations:')) {
+    const data = record(payload);
+    const workspace = store.data.settings.workspace;
+    if (action === 'integrations:list') return integrationLibrary.inventory(workspace, data.kind);
+    if (action === 'integrations:skill-entry')
+      return integrationLibrary.skillEntry(workspace, data.id);
+    if (action === 'integrations:edit-definition')
+      return integrationLibrary.editDefinition(workspace, data.id);
+    if (action === 'integrations:preview') return integrationLibrary.preview(workspace, data);
+    if (action === 'integrations:verify') {
+      if (active || startingTurn || integrationWrite) throw new Error('请等待当前任务结束后验证连接');
+      return integrationLibrary.checkBinding(
+        workspace,
+        data,
+        agents.find((a) => a.id === data.cli && a.available)?.path,
+      );
+    }
+    if (active || startingTurn || integrationWrite) throw new Error('请等待当前操作完成后再更改集成');
+    integrationWrite = true;
+    try {
+      let result: unknown;
+      const prior = await integrationLibrary.mcpRevisions(workspace);
+      let changedNative: string[] = [];
+      switch (action) {
+        case 'integrations:save-skill':
+          result = await integrationLibrary.saveSkillEntry(workspace, data);
+          break;
+        case 'integrations:save-mcp':
+          result = await integrationLibrary.saveMcp(workspace, data);
+          break;
+        case 'integrations:import':
+          result = await integrationLibrary.importNative(workspace, data);
+          break;
+        case 'integrations:apply': {
+          const applied = await integrationLibrary.apply(workspace, data.token);
+          if (typeof applied !== 'string') changedNative = applied.changedNative;
+          result = applied;
+          break;
+        }
+        case 'integrations:provider-import': {
+          const conversation = data.conversationId
+            ? getConversation(data.conversationId)
+            : selectedConversation();
+          if (conversation.recordingId || conversation.workspace !== workspace)
+            throw new Error('当前项目或对话已变化');
+          const info = selectableAgent(conversationAgent(conversation));
+          const fresh = await getSession(
+            conversation,
+            info.path!,
+            toolsFor(conversation),
+          ).discoverProviderSkills();
+          const source = fresh.skills.find(
+            (skill) =>
+              skill.name === data.name && skill.provider.id === data.cli && skill.userInvocable,
+          );
+          if (!source?.providerPath || path.basename(source.providerPath) !== 'SKILL.md')
+            throw new Error('此原生命令没有可导入的 Skill 包');
+          if (source.providerPath !== data.location || source.contentHash !== data.hash)
+            throw new Error('原生 Skill 已变化，请刷新后导入');
+          result = await integrationLibrary.addSkill(
+            workspace,
+            path.dirname(source.providerPath),
+            data.scope,
+            undefined,
+            undefined,
+            info.name,
+          );
+          break;
+        }
+        case 'integrations:add-skill': {
+          const pick = await dialog.showOpenDialog(window!, {
+            title: '选择包含 SKILL.md 的文件夹',
+            properties: ['openDirectory'],
+          });
+          if (pick.canceled || !pick.filePaths[0]) return null;
+          if (workspace !== store.data.settings.workspace)
+            throw new Error('当前项目已改变，请重新选择');
+          result = await integrationLibrary.addSkill(
+            workspace,
+            pick.filePaths[0],
+            data.scope,
+            data.id,
+            data.revision,
+          );
+          break;
+        }
+        case 'integrations:delete': {
+          await integrationLibrary.delete(workspace, data.id, data.revision);
+          break;
+        }
+        default:
+          throw new Error('未知的集成操作');
+      }
+      const after = await integrationLibrary.mcpRevisions(workspace);
+      const changed = new Set([
+        ...changedNative,
+        ...[...prior].filter(([id, rev]) => after.get(id) !== rev).map(([id]) => id),
+      ]);
+      if (changed.size) {
+        store.data.settings.localMcpEnabled = store.data.settings.localMcpEnabled?.filter(
+          (id) => !changed.has(id),
+        );
+        store.data.settings.localMcpReview = store.data.settings.localMcpReview?.filter(
+          (id) => !changed.has(id),
+        );
+        await store.save();
+      }
+      invalidateCliConfiguration();
+      return result;
+    } finally {
+      integrationWrite = false;
+    }
+  }
   if (action === 'local-mcp:list') {
     const data = payload === undefined ? {} : record(payload);
     if (data.refresh === true && (active || startingTurn))
@@ -2501,7 +2655,7 @@ async function invoke(action: string, payload: unknown) {
     return (await discoverLocalMcp(data.refresh === true)).state();
   }
   if (action === 'local-mcp:connect') {
-    if (active || startingTurn) throw new Error('请在当前任务结束后更改 MCP 连接');
+    if (active || startingTurn || integrationWrite) throw new Error('请在当前操作结束后更改 MCP 连接');
     const data = record(payload);
     if (typeof data.enabled !== 'boolean') throw new Error('连接状态不正确');
     const mcp = await discoverLocalMcp();
@@ -2519,7 +2673,7 @@ async function invoke(action: string, payload: unknown) {
     }
     return state;
   }
-  if (action === 'skills:local') return discoverSkills(store.data.settings.workspace);
+  if (action === 'skills:local') return workspaceSkills();
   if (action.startsWith('sandbox:')) {
     const data = payload === undefined ? {} : record(payload);
     if (action === 'sandbox:instances') return sandboxes.instances(true);
@@ -3144,6 +3298,7 @@ async function invoke(action: string, payload: unknown) {
       throw new Error('这一轮不需要跟进');
     }
     case 'settings:workspace': {
+      if(integrationWrite)throw new Error('请等待集成配置保存完成');
       if (active || startingTurn) throw new Error('请先停止当前任务');
       if (onboarding?.changingEnvironment) throw new Error('请先完成或取消当前环境准备');
       const selection = await dialog.showOpenDialog(window!, {
@@ -3460,6 +3615,20 @@ async function launch() {
       console.warn('Unable to save the welcome page port for the next launch.');
     }
   }
+  integrationLibrary = new IntegrationLibrary({
+    directory: path.join(app.getPath('userData'), 'integrations'),
+    encrypt: async (value) => {
+      if (!(await safeStorage.isAsyncEncryptionAvailable()))
+        throw new Error('系统钥匙串不可用，请解锁后重试');
+      return (await safeStorage.encryptStringAsync(value)).toString('base64');
+    },
+    decrypt: async (value) =>
+      (await safeStorage.decryptStringAsync(Buffer.from(value, 'base64'))).result,
+  });
+  // Other workspaces remain available when a native source needs manual recovery.
+  await integrationLibrary
+    .recover()
+    .catch(() => console.warn('An integration sync needs review in Settings'));
   store = new Store(app.getPath('userData'));
   await store.load();
   knowledge = new FeishuKnowledge(path.join(app.getPath('userData'), 'knowledge'));
@@ -3749,7 +3918,7 @@ async function launch() {
     onConnections: (connections) => emit({ type: 'mcp:connections', connections }),
     configuration: {
       read: async (kind) => {
-        if (kind === 'skills') return (await discoverSkills(store.data.settings.workspace)).skills;
+        if (kind === 'skills') return (await workspaceSkills()).skills;
         if (kind === 'workspace') return store.data.settings;
         return {};
       },

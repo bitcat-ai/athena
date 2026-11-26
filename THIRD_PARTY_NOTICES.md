@@ -74,3 +74,7 @@ Pi 使用 [官方 Press Kit](https://pi.dev/press-kit) 的自适应浅/深色 SV
 飞书平台、OpenAI 模型服务及其他外部服务的账户和服务条款独立于其 SDK/CLI 的源码许可证；开源许可证不等于免费模型额度或服务使用授权。
 
 A2UI 上游当前仍依赖 Zod 3，`npm audit` 对其 oversized constrained collections 内存耗尽问题报 high（以及上层依赖的派生项），未有兼容 Zod 3 的修复版本。本应用在调用上游解析器之前限制控件数、ID 长度、属性类型、范围和结构；不接收任意 A2UI JSON/表达式/HTML。此处是应用边界缓解，不是上游漏洞已修复的声明。未使用上游 Markdown 控件；传递 DOMPurify 固定到已修复的 3.4.17，未执行破坏兼容性的 `audit fix --force`。
+
+## MCP 与原生配置管理
+
+MCP 客户端使用 MIT 许可的 `@modelcontextprotocol/sdk` 1.32.2。JSONC 局部编辑使用 MIT 许可的 `jsonc-parser` 3.3.1，跨进程文件锁使用 MIT 许可的 `proper-lockfile` 4.1.2。安装包按原有规则包含依赖包的 LICENSE 文件。
