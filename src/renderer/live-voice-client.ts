@@ -381,7 +381,7 @@ export class LiveVoiceClient {
       // beyond that is background it may draw on later. An instruction is never sent as
       // commentary: it would be read out as part of the result.
       if (!result.trim())
-        result = 'Agent 已结束本轮，但没有返回文字结果。请在 Athena 对话里核对，目前不能确认任务已完成。';
+        result = '没有收到结果，请在对话里核对。';
       const characters = [...result];
       const spoken = characters.slice(0, 700);
       const rest = characters.slice(700, 8000);

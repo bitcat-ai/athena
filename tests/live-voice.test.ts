@@ -115,6 +115,11 @@ test('the host creates a Live session with client delegation and protects the fi
   assert.equal(body.session.model, 'gpt-live-1.1');
   assert.deepEqual(body.session.delegation, { type: 'client' });
   assert.equal(body.session.store, false);
+  // The assistant keeps to one word on taking a request and to the backend's own line after it.
+  assert.match(body.session.instructions, /Delegate to the backend when:/);
+  assert.match(body.session.instructions, /Backchannel policy: 不应声/);
+  assert.match(body.session.instructions, /交给后端时只说「好」，然后保持安静/);
+  assert.match(body.session.instructions, /只说它返回的那句话/);
   assert.deepEqual(body.transport, { type: 'webrtc', sdp: offer });
   assert.ok(!JSON.stringify(result).includes(key));
   assert.throws(() => w.voice.connect('request_b', 'conversation_a', offer), /已有/);
@@ -185,6 +190,9 @@ test('delegation preserves timed overlapping context, executes once and excludes
   assert.match(w.tasks[0].context, /用户（本次新增）：检查/);
   assert.ok(w.tasks[0].context.indexOf('检查') < w.tasks[0].context.indexOf('好的'));
   assert.match(await w.voice.delegate('request_a', 'delegation_2', input, 300), /未执行/);
+  // Words that went out with the task before are not answered aloud a second time.
+  assert.equal(w.voice.silent('delegation_2'), true);
+  assert.equal(w.voice.silent('delegation_1'), false);
   assert.equal(w.tasks.length, 1);
   const next = [
     ...input,
@@ -351,7 +359,7 @@ test('asking how it is going does not disturb the work, and saying stop ends it 
   await tick();
   const asked = [say('把页面改成复古风格', 0), say('好了吗', 400)];
   const status = await w.voice.delegate('request_a', 'status', asked, 600);
-  assert.match(status, /还在处理「把页面改成复古风格」/);
+  assert.equal(status, '还在做。');
   assert.equal(runs[0].signal.aborted, false);
   assert.equal(w.tasks.length, 1);
   // "好的" while it works is not a new request, and a spoken yes is not an approval.
@@ -361,13 +369,13 @@ test('asking how it is going does not disturb the work, and saying stop ends it 
     [...asked, say('同意，执行', 700)],
     790,
   );
-  assert.match(nodded, /没有打断/);
+  assert.match(nodded, /^还在做。/);
   assert.match(nodded, /界面/);
   assert.equal(runs[0].signal.aborted, false);
   assert.equal(w.tasks.length, 1);
   const stop = w.voice.delegate('request_a', 'stop', [...asked, say('算了，停下吧', 800)], 1000);
   assert.equal(runs[0].signal.aborted, true);
-  assert.match(await stop, /已按用户的要求停下「把页面改成复古风格」/);
+  assert.equal(await stop, '已停下。已做的改动还在，可以撤销。');
   assert.match(await first, /取代/);
   assert.equal(w.voice.silent('first'), true);
   assert.equal(w.tasks.length, 1, 'stopping starts nothing');

@@ -12,9 +12,16 @@ import { voiceRelay } from '../shared/voice-intent';
 const endpoint = 'https://api.openai.com/v1/live/sessions';
 // Written for gpt-live-1.1, which is told to hand over in plain language ("Delegate to the
 // backend"); gpt-live-1 took the literal `Generate <|SpawnThinking|>` wording instead.
-const instructions = `你是 Athena 的语音助手。用简洁、自然的中文交流，语速从容，不过分热情。
+//
+// The assistant says as little as it can: one word when it takes a request, nothing while the
+// work runs, and the backend's one-line result when it is done. A call may lag, and every extra
+// sentence is one more that arrives late or over the person's next words. What it is given to
+// say is kept just as short (the backend's reply and the results written in this file), because
+// the model paraphrases what it receives and its wording cannot be fixed from here.
+const instructions = `你是 Athena 的语音助手。语气冷静、平稳，用中文。话越少越好：每次开口只说一句短话，说完就停。
+不问候，不寒暄，不复述用户的要求，不解释原因，不问「还需要什么」。闲聊也只用一句短话回答。
 
-Backchannel policy: 少量、自然的应声，不抢用户的话。
+Backchannel policy: 不应声。用户停顿、思考，或在对别人说话时，保持安静。
 
 Interruption policy: 用户打断时停止说话并听他说。后台任务进行中，用户改口、追加、喊停或问进度时，都 delegate to the backend，把这句话交给后端：后端会自己停下重做、排在后面、停止，或回答进度，并把结果告诉你。不要让用户等上一项结束再说，也不要在后端返回之前声称已经停止或已经改好。
 
@@ -34,10 +41,10 @@ Do not delegate when:
 - 要求里缺少关键条件（改哪个、改成什么），需要先用一句话问清楚。
 - 用户还没有把这句话说完。
 
-Delegate to the backend before giving an answer that depends on backend work. 等待时不要猜测结果。
+Delegate to the backend before giving an answer that depends on backend work. 交给后端时只说「好」，然后保持安静，直到后端返回：不报进度，不填补沉默，不猜测结果。通话可能有延迟，后端迟迟没有返回时也不要催促，不要重复自己说过的话。
 后端收到的是用户的原话，不要替用户补充颜色、位置、范围等他没说的条件。
-只转述后端返回的内容：做了什么、没做什么、还要用户确认什么。后端没有说的原因和细节不要自己解释，尤其不要猜测后端是依据什么选中某个元素的。后端返回核实的结果后才能说任务完成。
-任务审批、敏感输入和人工操作必须请用户在 Athena 界面完成，口头同意不替代界面审批。`;
+后端返回后，只说它返回的那句话，不添加，不展开，不解释：它返回「做好了」，你就只说「做好了」，不叙述做了什么。后端没有说的原因和细节不要自己补，尤其不要猜测后端是依据什么选中某个元素的。后端返回核实的结果后才能说做好了。
+任务审批、敏感输入和人工操作必须请用户在 Athena 界面完成，口头同意不替代界面审批；遇到时只说「请在界面上确认」。`;
 
 // The first-run trial has no conversation and no workspace behind it: it only talks.
 const trialInstructions = `你是 Athena 的语音助手，正在首次引导里让用户试听。用简洁、自然的中文交流，语速从容，不过分热情。
@@ -125,7 +132,6 @@ interface Request {
 }
 
 const SUPERSEDED = '这项任务已被用户后来的要求取代，不要播报它。结果随新的任务返回。';
-const quoted = (text: string) => `「${text.trim().slice(0, 60)}」`;
 
 function identifier(value: unknown): string {
   if (typeof value !== 'string' || !/^[\w-]{1,150}$/.test(value))
@@ -322,33 +328,34 @@ export class LiveVoice {
     // Speech can continue while an earlier delegation is being delivered or refused.
     call.throughMs = Math.max(previous, offset, ...inputs.map((item) => item.endMs));
     if (!text.trim()) {
+      // Words that went out with the task before need no second answer: the model is told, and
+      // says nothing. With no words at all, the person is asked to say it again.
+      if (previous >= 0) call.silent.add(id);
       const refused = Promise.resolve(
         previous >= 0
           ? '这句话已经随上一项任务一起交给后端，本次未执行新任务。以上一项的结果为准，不要让用户重说。'
-          : '尚未收到新的用户转写，未执行任务。请用户再说一次具体要求。',
+          : '没听清，请再说一次。',
       );
       call.tasks.set(id, refused);
       return refused;
     }
     const context = voiceContext(fragments, previous);
     const open = call.queue.filter((item) => item.state !== 'done');
-    const running = open.find((item) => item.state === 'running');
     // Words spoken while work is in hand change it, follow it, stop it or ask about it.
     const relay = open.length ? voiceRelay(text) : undefined;
     let task: Promise<string>;
+    // These are spoken as they stand, so each is one short line and names no task back.
     if (relay === 'status') {
       task = Promise.resolve(
-        `还在处理${quoted((running ?? open[0]).text)}${open.length > 1 ? `，后面还排着 ${open.length - 1} 项` : ''}，没有打断它，完成后会告诉用户结果。`,
+        `还在做${open.length > 1 ? `，后面还有 ${open.length - 1} 项` : ''}。`,
       );
     } else if (relay === 'ack') {
-      task = Promise.resolve(
-        `没有打断正在进行的任务${quoted((running ?? open[0]).text)}，它会继续。如果它正在等用户确认，需要在 Athena 界面上点允许或拒绝，口头同意不能代替。`,
-      );
+      // The work goes on; a spoken yes is not an approval.
+      task = Promise.resolve('还在做。若在等你批准，请在界面上点允许或拒绝。');
     } else if (relay === 'stop') {
       const stopped = this.supersede(call, open);
       task = Promise.all(open.map((item) => item.settled)).then(
-        () =>
-          `已按用户的要求停下${quoted(stopped[0])}${stopped.length > 1 ? `等 ${stopped.length} 项` : ''}。停下之前已经做出的改动还在，可以让我撤销。`,
+        () => `已停下${stopped.length > 1 ? ` ${stopped.length} 项` : ''}。已做的改动还在，可以撤销。`,
       );
     } else {
       // A changed request takes over from everything still open and inherits what they wanted.
