@@ -1047,6 +1047,24 @@ test('stream-cli-session: prepare remembers explicit model selection without run
     await f.cleanup();
   }
 });
+test('stream-cli-session: a model taken for one turn can be put down again', async () => {
+  const f = await fixture('claude');
+  try {
+    await f.session.send('spoken', undefined, undefined, { model: 'sonnet', effort: 'low' });
+    // Without this the session keeps the model for every turn after it.
+    await f.session.send('typed');
+    f.session.resetModel();
+    await f.session.send('typed again');
+    const calls = await f.logs();
+    assert.equal(calls[0].args[calls[0].args.indexOf('--model') + 1], 'sonnet');
+    assert.equal(calls[0].args[calls[0].args.indexOf('--effort') + 1], 'low');
+    assert.equal(calls[1].args[calls[1].args.indexOf('--model') + 1], 'sonnet');
+    assert.equal(calls[2].args.includes('--model'), false);
+    assert.equal(calls[2].args.includes('--effort'), false);
+  } finally {
+    await f.cleanup();
+  }
+});
 test('stream-cli-session: interrupt during prepare prevents a late launch', async () => {
   const f = await fixture('claude');
   try {

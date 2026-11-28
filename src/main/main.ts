@@ -76,10 +76,12 @@ import { taskSkillTools, createTurnSkillService } from './task-skills';
 import { LocalMcp, localMcpTools } from './local-mcp';
 import { PagePreview, fastPreviewModel, previewResultTool, wantsPagePreview } from './page-preview';
 import { selectedLayout, isSelectedAppearance, recentLocalPreviews } from './selected-layout';
+import { spokenTurnModel } from './spoken-turn';
 import {
   askQuickEdit,
   locateQuickEdit,
   quickEditModel,
+  refuseMislabelled,
   wantsQuickEdit,
   type PointedElement,
 } from './quick-edit';
@@ -181,6 +183,8 @@ let store: Store;
 let usage: UsageStore;
 let onboarding: OnboardingRuntime | undefined;
 let coderCommand: ((origin: string) => Promise<string>) | undefined;
+/** Sessions whose last turn ran on the model of a spoken turn. */
+const spokenSessions = new WeakSet<AgentSession>();
 const modelCatalogs = new Map<
   string,
   { models?: ModelOption[]; request?: Promise<ModelOption[]>; probe?: AgentSession }
@@ -1234,6 +1238,14 @@ function getSession(
           });
         }
         const turn = active;
+        // Words written on a control do not make it the kind of thing the person named.
+        const mislabelled =
+          name === 'workbench_browser_edit' && active.userRequest
+            ? await refuseMislabelled(active.userRequest, record(args), (query) =>
+                web.callTool('workbench_browser_query', query),
+              )
+            : undefined;
+        if (mislabelled) return { text: mislabelled, isError: true };
         const result = await web.callTool(name, args as Record<string, unknown>);
         if (
           name === 'workbench_browser_edit' &&
@@ -1488,7 +1500,18 @@ async function runTurn(
   if (!text.trim() && !images.length) throw new Error('请输入任务或粘贴图片');
   if (resetAfterTurn) resetConnections();
   const selectedModel = conversationModelSelection(store.data.settings, conversation);
-  const modelSelection = selectedModel ? { ...selectedModel } : undefined;
+  // On a call each step of the agent is waited for in silence.
+  const spokenSelection = spokenTurnModel({
+    spoken: Boolean(spoken),
+    enabled: store.data.settings.spokenModel !== false,
+    agent: info.id,
+    packPage: Boolean(knowledgeHub?.current(browser.getState().url)),
+    recording: Boolean(recording),
+    models:
+      modelCatalogs.get(JSON.stringify(['claude', store.data.settings.workspace, info.path]))
+        ?.models ?? [],
+  });
+  const modelSelection = spokenSelection ?? (selectedModel ? { ...selectedModel } : undefined);
   if (!conversation.messages.length && !recording)
     conversation.title = text.trim().split('\n')[0].slice(0, 32) || '图片对话';
   const visibleHistory = conversation.messages.slice();
@@ -1815,6 +1838,9 @@ async function runTurn(
       saveUsage();
     }
     if (!session.isReady) connectionState({ status: 'starting', conversationId: conversation.id });
+    // The model of a spoken turn does not stay with the session for the typed turns after it.
+    if (spokenSelection) spokenSessions.add(session);
+    else if (spokenSessions.delete(session)) session.resetModel?.();
     await session.prepare(modelSelection);
     connectionState({ status: 'ready', conversationId: conversation.id });
     if (active?.cancelled) throw new Error('任务已停止');
@@ -2778,6 +2804,20 @@ async function invoke(action: string, payload: unknown) {
       await store.save();
     } catch (error) {
       store.data.settings.quickEdit = previous;
+      throw error;
+    }
+    return store.data.settings;
+  }
+  if (action === 'settings:spoken-model') {
+    if (active || startingTurn) throw new Error('请在当前任务结束后更改语音模型设置');
+    const { enabled } = record(payload);
+    if (typeof enabled !== 'boolean') throw new Error('语音模型设置无效');
+    const previous = store.data.settings.spokenModel;
+    store.data.settings.spokenModel = enabled;
+    try {
+      await store.save();
+    } catch (error) {
+      store.data.settings.spokenModel = previous;
       throw error;
     }
     return store.data.settings;
@@ -4330,10 +4370,12 @@ async function launch() {
             // one line, and for finished work only that it is done.
             '回复会被念给用户听，通话可能有延迟，所以只回复一句结果，越短越好，不叙述过程。这一条优先于平时「说明做了什么」的习惯：',
             '- 这句话要求的事全部做完并核实过：只回复「做好了。」，不复述对象和改动。',
+            // Each check is a step the person waits through in silence, and they are looking at the page.
+            '  核实以修改工具的返回值为准：workbench_browser_edit、workbench_browser_restyle、workbench_browser_undo 的返回值写明了命中的元素、改后的实际样式和撤销了哪几处，与要求一致就直接回复，不要为核对再截图或重读页面；返回值显示未命中、没有变化或与要求不符时才再看页面。要撤销不止一处，用 workbench_browser_undo 的 editIds 一次完成。',
             '- 用户是在提问或确认：用一句话直接回答。',
             '- 需要用户决定或补充条件：只问那一个问题。',
             '- 没做成，或只做成一部分：用一句话说哪一项没做成，不要回复「做好了。」。',
-            '不要客套，不要解释自己的判断过程，不要列表、代码和表格。',
+            '不要客套，不要解释自己的判断过程，不要列表、代码和表格。转写里夹着的寒暄、试音和自言自语（「喂」「我声音呢」「嗯」）不是对你说的话，不要回应。',
             ...(relay?.length
               ? [
                   '<voice_relay>',

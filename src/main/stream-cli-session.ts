@@ -366,6 +366,10 @@ export class StreamCliSession implements AgentSession {
     // No prompt (or model call) is used for preparation/discovery. Native startup is verified by send.
     this.ready = true;
   }
+  resetModel() {
+    if (this.active) throw new Error('任务进行中，不能切换 CLI 模型');
+    this.selection = undefined;
+  }
   async discoverProviderSkills() {
     if (this.options.cli === 'cursor') return discoverCursorSkills(this.options.workspace);
     if (this.options.cli === 'claude') return discoverClaudeSkills(this.options.workspace);

@@ -2195,6 +2195,32 @@ export default function App() {
               <Card className="learning-switch-card">
                 <Card.Content>
                   <Switch
+                    aria-label="语音用快模型"
+                    isSelected={settings.spokenModel !== false}
+                    isDisabled={busy}
+                    onChange={(enabled) =>
+                      void action<Settings>('settings:spoken-model', { enabled }).then((next) => {
+                        if (next) setSettings(next);
+                      })
+                    }
+                  >
+                    <Switch.Content>
+                      <span className="learning-switch-text">
+                        <strong>语音用快模型</strong>
+                        <small>
+                          通话里交给 Claude Code 的请求用 Sonnet、低思考处理，每一步更快；打字的请求和业务知识包的页面仍用所选模型。
+                        </small>
+                      </span>
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                    </Switch.Content>
+                  </Switch>
+                </Card.Content>
+              </Card>
+              <Card className="learning-switch-card">
+                <Card.Content>
+                  <Switch
                     aria-label="免确认"
                     isSelected={settings.unattended === true}
                     isDisabled={busy}

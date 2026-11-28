@@ -44,6 +44,8 @@ export interface AgentSession {
   readonly isClosed: boolean;
   matchesConfiguration(workspace: string, executablePath: string, tools: BrowserTool[]): boolean;
   prepare(selection?: ModelSelection): Promise<void>;
+  /** Puts down a model taken for one turn, so the next turn runs on the CLI's own choice. */
+  resetModel?(): void;
   listModels(): Promise<ModelOption[]>;
   discoverProviderSkills(): Promise<ProviderSkillDiscovery>;
   send(

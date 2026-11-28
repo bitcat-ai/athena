@@ -145,6 +145,54 @@ export async function locateQuickEdit(
     : undefined;
 }
 
+const kindNames: Record<string, string> = {
+  button: '按钮',
+  a: '链接',
+  input: '输入框',
+  textarea: '输入框',
+  select: '下拉框',
+  summary: '折叠项',
+};
+
+/**
+ * Refuses the agent an edit of a control that was taken for what its label says: the words named
+ * a title, the selector leads to a button on which 「…标题」 is written. Smaller models match the
+ * words. Only an edit by selector is looked at, with one read of the page and only when the
+ * words name a kind; a title that happens to be a link, several matches or none are left to the
+ * tool. Returns what to tell the agent, or undefined.
+ */
+export async function refuseMislabelled(
+  request: string,
+  args: Record<string, unknown>,
+  query: (args: Record<string, unknown>) => Promise<ToolResult>,
+): Promise<string | undefined> {
+  const named = kinds.filter((kind) => kind.said.test(request));
+  if (!named.length || args.insert !== undefined || typeof args.selector !== 'string') return;
+  const nth = typeof args.nth === 'number' ? args.nth : undefined;
+  const found = await query({
+    selector: args.selector,
+    ...(typeof args.containing === 'string' && args.containing ? { text: args.containing } : {}),
+    limit: Math.max(8, nth ?? 0),
+  }).catch(() => undefined);
+  if (!found || found.isError) return;
+  let matches: Array<PointedElement>;
+  try {
+    matches = JSON.parse(found.text).elements ?? [];
+  } catch {
+    return;
+  }
+  const element =
+    nth !== undefined ? matches[nth - 1] : matches.length === 1 ? matches[0] : undefined;
+  if (!element || !control(element) || named.some((kind) => kind.fits(element))) return;
+  const label = (element.name ?? '') + (element.text ?? '');
+  const word = named
+    .map((kind) => kind.said.exec(request)![0])
+    .find((item) => label.includes(item));
+  if (!word) return;
+  const kind = kindNames[element.tag ?? ''] ?? '控件';
+  return `本次修改未执行，页面没有改动：用户说的是「${word}」，而这个选择器指向的是一个${kind}，它只是文字里写着「${label.slice(0, 40)}」。请改页面上真正的${word}（看 web_page_outline）；如果你确认用户要改的就是这个${kind}，先用一句话问他，不要直接改。`;
+}
+
 const css = /^-?[a-z][a-z-]{1,40}$/;
 
 /** The edit in a reply of the quick model; undefined for a refusal or anything else. */

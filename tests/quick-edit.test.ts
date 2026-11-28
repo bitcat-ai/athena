@@ -4,6 +4,7 @@ import {
   askQuickEdit,
   fitsNamedKind,
   locateQuickEdit,
+  refuseMislabelled,
   parseQuickEdit,
   quickEditInstructions,
   quickEditModel,
@@ -318,5 +319,78 @@ test('the edit is applied only to the one element it names, and only when that i
     await locateQuickEdit({ ref: 'doc:7', styles }, '把这个标题改成红色', pointed, page([])),
     undefined,
   );
+  assert.equal(asked.length, before);
+});
+
+test('the agent is refused a control that only carries the word for what was named, and nothing else is held back', async () => {
+  const asked: Array<Record<string, unknown>> = [];
+  const page =
+    (elements: Array<Record<string, unknown>>) => async (args: Record<string, unknown>) => {
+      asked.push(args);
+      return { text: JSON.stringify({ elements, truncated: false }) };
+    };
+  const styles = { 'background-color': '#1e66f5' };
+  const button = {
+    ref: 'doc:3',
+    tag: 'button',
+    role: 'button',
+    name: '应用标题',
+    text: '应用标题',
+  };
+
+  // Sonnet at low effort, replaying the real sentence: the button whose label is the words.
+  const refusal = await refuseMislabelled(
+    'Hello,我声音呢 帮我把应用标题的背景改为蓝色',
+    { selector: 'button', containing: '应用标题', styles },
+    page([button]),
+  );
+  assert.match(refusal!, /未执行/);
+  assert.match(refusal!, /「标题」/);
+  assert.match(refusal!, /按钮/);
+  assert.deepEqual(asked.at(-1), { selector: 'button', text: '应用标题', limit: 8 });
+
+  const allowed = async (
+    request: string,
+    args: Record<string, unknown>,
+    elements: Array<Record<string, unknown>>,
+  ) => assert.equal(await refuseMislabelled(request, args, page(elements)), undefined, request);
+  // The title itself.
+  await allowed('帮我把应用标题的背景改为蓝色', { selector: 'h1#headline', styles }, [
+    { ref: 'doc:1', tag: 'h1', role: 'heading', name: '从想法出发。' },
+  ]);
+  // The button was named as a button.
+  await allowed(
+    '把「应用标题」按钮改成蓝色',
+    { selector: 'button', containing: '应用标题', styles },
+    [button],
+  );
+  // A title that is a link is still the title: its words do not say 标题.
+  await allowed('把第一个结果的标题改成红色', { selector: 'h3 a', nth: 1, styles }, [
+    { ref: 'doc:5', tag: 'a', role: 'link', name: '今天的天气与出行建议' },
+  ]);
+  // Several matches, none, or a failed read: the tool itself answers those.
+  await allowed('把应用标题的背景改为蓝色', { selector: 'button', styles }, [
+    button,
+    { ...button, ref: 'doc:4' },
+  ]);
+  await allowed('把应用标题的背景改为蓝色', { selector: '.absent', styles }, []);
+  assert.equal(
+    await refuseMislabelled(
+      '把应用标题的背景改为蓝色',
+      { selector: 'button', styles },
+      async () => ({ text: '页面尚未就绪', isError: true }),
+    ),
+    undefined,
+  );
+
+  // No page read at all when the words name no kind, for an insertion, or for an edit by ref.
+  const before = asked.length;
+  await allowed('把搜索一下改成蓝色', { selector: 'button', containing: '搜索一下', styles }, [
+    button,
+  ]);
+  await allowed('把应用标题的背景改为蓝色', { ref: 'doc:3', styles }, [button]);
+  await allowed('在标题下面加一个按钮', { selector: 'h1', insert: { node: { tag: 'button' } } }, [
+    button,
+  ]);
   assert.equal(asked.length, before);
 });

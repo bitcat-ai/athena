@@ -5149,7 +5149,20 @@ export class BrowserRuntime {
         ['steps'],
         false,
       ),
-      tool('undo', '撤销当前标签页的预览修改。', { editId: { type: 'string' } }),
+      tool(
+        'undo',
+        '撤销当前标签页的预览修改：不带参数撤销自己最近的一处，editId 撤销指定的一处，editIds 一次撤销多处。要撤销不止一处时用 editIds 一次调用完成，不要分多次调用；返回值逐处说明撤销了什么（undone）和哪一处没有撤销及原因（failed），这就是核对的依据。',
+        {
+          editId: { type: 'string' },
+          editIds: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 20,
+            items: { type: 'string' },
+            description: '要撤销的各处修改的 editId，按给出的顺序撤销；不与 editId 同时使用。',
+          },
+        },
+      ),
       tool('navigate', '在当前标签页打开HTTP(S)地址。', { url: { type: 'string' } }, ['url']),
       tool('click', '点击当前snapshot/query中的精确元素。', { ref }, ['ref']),
       tool('fill', '填写当前元素引用对应的文本输入框。', { ref, value: { type: 'string' } }, [
@@ -5303,6 +5316,16 @@ export class BrowserRuntime {
       typeof input.editId !== 'string'
     )
       throw new Error('editId is invalid');
+    if (
+      name === 'workbench_browser_undo' &&
+      input.editIds !== undefined &&
+      (input.editId !== undefined ||
+        !Array.isArray(input.editIds) ||
+        !input.editIds.length ||
+        input.editIds.length > 20 ||
+        input.editIds.some((id) => typeof id !== 'string' || !id))
+    )
+      throw new Error('editIds is invalid');
   }
   callTool(name: string, args: unknown, pair?: SelectedLayout): Promise<ToolResult> {
     if (name === 'workbench_browser_guide')
@@ -5508,6 +5531,38 @@ export class BrowserRuntime {
         if (name === 'workbench_browser_undo') {
           if (input.editId !== undefined && typeof input.editId !== 'string')
             throw new Error('editId is invalid');
+          if (Array.isArray(input.editIds)) {
+            // Several edits in one call: one that cannot be taken back is named, the others go.
+            const undone: Array<Record<string, unknown>> = [];
+            const failed: Array<{ editId: string; reason: string }> = [];
+            for (const id of new Set(input.editIds as string[])) {
+              try {
+                const one = await this.undoInternal(tab, id, 'agent', assertLease);
+                undone.push({
+                  editId: one.editId,
+                  ...(one.page
+                    ? { page: true }
+                    : {
+                        element: {
+                          tag: one.element.tag,
+                          name: one.element.name,
+                          selector: one.element.selector,
+                        },
+                      }),
+                });
+              } catch (error) {
+                failed.push({
+                  editId: id,
+                  reason: redactBrowserText(error instanceof Error ? error.message : error, 200),
+                });
+              }
+            }
+            if (!undone.length)
+              throw new Error(
+                '没有撤销任何修改：' + failed.map((item) => item.reason).join('；'),
+              );
+            return json({ undone, failed });
+          }
           const undone = await this.undoInternal(
             tab,
             input.editId as string | undefined,

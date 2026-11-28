@@ -783,6 +783,11 @@ export interface Settings {
    */
   quickEdit?: boolean;
   /**
+   * Spoken turns of Claude Code run on Sonnet at low effort instead of the chosen model, except
+   * on a page of a business knowledge pack. On unless set to false.
+   */
+  spokenModel?: boolean;
+  /**
    * Nothing waits for a click: what an agent asks permission for is granted, and the host's own
    * confirmation cards (registering a repository, pushing a branch) pass by themselves.
    */

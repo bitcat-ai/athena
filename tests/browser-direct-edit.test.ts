@@ -112,6 +112,70 @@ test(
 );
 
 test(
+  'real Chrome: several edits are taken back in one call, and one that cannot be is said without losing the others',
+  { skip: !binary, timeout: 40_000 },
+  async () => {
+    const f = await fixture();
+    try {
+      await pause(1200);
+      f.runtime.allowAgentControl();
+      const edit = async (args: Record<string, unknown>) => {
+        const result = await f.runtime.callTool('workbench_browser_edit', args);
+        assert(!result.isError, result.text);
+        return JSON.parse(result.text).editId as string;
+      };
+      const texts = async () =>
+        (await f.runtime.queryElements({ selector: '.cta' })).elements.map((item) => item.text);
+      const title = async () =>
+        (await f.runtime.queryElements({ selector: 'h1.hero' })).elements[0].text;
+      const before = { title: await title(), texts: await texts() };
+      const first = await edit({ selector: 'h1.hero', text: 'New title' });
+      const second = await edit({ selector: '.cta', nth: 1, text: 'Order' });
+      const third = await edit({ selector: '.cta', nth: 2, text: 'Trade' });
+      assert.deepEqual(await texts(), ['Order', 'Trade']);
+
+      // The first and the third go, the second stays, and an unknown one is named.
+      const undone = await f.runtime.callTool('workbench_browser_undo', {
+        editIds: [third, first, 'no-such-edit'],
+      });
+      assert(!undone.isError, undone.text);
+      const result = JSON.parse(undone.text);
+      assert.deepEqual(
+        result.undone.map((item: { editId: string }) => item.editId),
+        [third, first],
+      );
+      assert.equal(result.undone[1].element.name, before.title);
+      assert.equal(result.failed.length, 1);
+      assert.equal(result.failed[0].editId, 'no-such-edit');
+      assert.equal(await title(), before.title);
+      assert.deepEqual(await texts(), ['Order', before.texts[1]]);
+      // The result is small: it says what was taken back, not everything about each element.
+      assert(undone.text.length < 1500, String(undone.text.length));
+
+      // One edit, as before.
+      const single = await f.runtime.callTool('workbench_browser_undo', { editId: second });
+      assert(!single.isError, single.text);
+      assert.deepEqual(await texts(), before.texts);
+
+      for (const bad of [
+        { editIds: [] },
+        { editIds: [first], editId: first },
+        { editIds: [7] },
+        { editIds: Array.from({ length: 21 }, (_, index) => 'e' + index) },
+      ]) {
+        const refused = await f.runtime.callTool('workbench_browser_undo', bad);
+        assert(refused.isError, JSON.stringify(bad));
+      }
+      // With nothing left to take back, the call says so instead of reporting an empty success.
+      const none = await f.runtime.callTool('workbench_browser_undo', { editIds: [first, third] });
+      assert(none.isError, none.text);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+test(
   'real Chrome: frames are not held to the idle rate while an agent action runs',
   { skip: !binary, timeout: 40_000 },
   async () => {
