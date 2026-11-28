@@ -330,6 +330,8 @@ export function redactBrowserText(value: unknown, limit = 2000): string {
 }
 
 const PAGE_SHEET_LIMIT = 60_000;
+/** Room for the outline of a turn: about two thirds for the tree, the rest for what can be named. */
+const PAGE_OUTLINE_LIMIT = 9000;
 function recordedEditValue(value: string): string {
   try {
     const input = JSON.parse(value);
@@ -2377,7 +2379,7 @@ export class BrowserRuntime {
    * A compact outline of what the page shows, for the agent's context at the start of a turn.
    * Undefined when the page does not answer in time; the turn then starts without it.
    */
-  async nativeOutline(targetId: string, limit = 6000): Promise<string | undefined> {
+  async nativeOutline(targetId: string, limit = PAGE_OUTLINE_LIMIT): Promise<string | undefined> {
     const tab = this.tabs.get(targetId);
     if (!tab || this.pendingDialogs.has(targetId)) return undefined;
     const fresh = this.readOutline(tab, limit);
@@ -2395,7 +2397,7 @@ export class BrowserRuntime {
     // A renderer blocked by a dialog never answers.
     return Promise.race([fresh, wait(800).then(() => undefined)]);
   }
-  private readOutline(tab: TabSession, limit = 6000): Promise<string | undefined> {
+  private readOutline(tab: TabSession, limit = PAGE_OUTLINE_LIMIT): Promise<string | undefined> {
     const activation = tab.activation;
     return (async () => {
       const frame = (await this.collectFrames(tab)).find((item) => item.id === tab.mainFrameId);

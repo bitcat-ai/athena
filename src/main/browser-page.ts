@@ -1200,7 +1200,7 @@ export const browserPageSource = String.raw`(() => {
       if (/flex|grid/.test(style.display)) look.push(style.display);
       if (style.position==='fixed' || style.position==='sticky') look.push(style.position);
       const hidden=sensitive(el), own=hidden ? '' : clean(leafText(el).replace(/\s+/g,' ').trim(),48);
-      const value={name,look:look.join('; '),text:own,size:Math.round(rect.width)+'x'+Math.round(rect.height),leaf:leaves.has(el.localName.toUpperCase()) || !!el.shadowRoot,key:el.localName+'.'+[...el.classList].join('.')};
+      const value={name,look:look.join('; '),text:own,size:Math.round(rect.width)+'x'+Math.round(rect.height),leaf:leaves.has(el.localName.toUpperCase()) || !!el.shadowRoot,key:el.classList.length ? el.localName+'.'+[...el.classList].join('.') : el.id ? '#'+el.id : el.localName};
       facts.set(el,value);
       return value;
     }
@@ -1235,6 +1235,39 @@ export const browserPageSource = String.raw`(() => {
       if (document.body) walk(document.body,0);
       return lines.join('\n');
     }
+    // What a person can name: controls and headings, wherever they sit. The tree is cut by depth
+    // and by its budget; this list is not, so a named element is addressed without a query first.
+    function named(room) {
+      const native=/^(?:button|a|input|select|textarea|summary|h[1-3])$/;
+      const found=[...document.querySelectorAll('button,a[href],input,select,textarea,summary,h1,h2,h3,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=switch]')].filter(el=>!overlays.has(el) && visible(el) && !sensitive(el));
+      const labels=new Map();
+      for (const el of found) {
+        const tag=el.localName, field=/^(?:input|textarea|select)$/.test(tag);
+        const label=el.getAttribute('aria-label') || (el.labels && [...el.labels].map(item=>safeText(item,60)).join(' ')) || el.getAttribute('placeholder') || el.getAttribute('title') || (tag==='input' && /^(?:submit|button|reset)$/.test(el.type) ? el.value : '') || (field ? '' : safeText(el,60)) || el.getAttribute('alt') || '';
+        labels.set(el,clean(label.replace(/\s+/g,' ').trim(),40));
+      }
+      const seen=el=> { const rect=el.getBoundingClientRect(); return rect.bottom>0 && rect.top<innerHeight && rect.right>0 && rect.left<innerWidth; };
+      const counts=new Map();
+      for (const el of [...found.filter(seen),...found.filter(el=>!seen(el))]) {
+        const label=labels.get(el), tag=el.localName;
+        if (!label) continue;
+        // A heading that only wraps a link says nothing the link does not.
+        if (/^h[1-3]$/.test(tag) && [...el.querySelectorAll('a[href],button')].some(item=>labels.get(item)===label)) continue;
+        const line=tag+(el.id ? '#'+CSS.escape(el.id) : '')+[...el.classList].filter(item=>item.length<=40).slice(0,2).map(item=>'.'+CSS.escape(item)).join('')+(native.test(tag) ? '' : '[role='+el.getAttribute('role')+']')+' "'+label+'"';
+        counts.set(line,(counts.get(line) || 0)+1);
+      }
+      if (!counts.size) return '';
+      const title='named elements (selector "name"):', lines=[title];
+      let used=title.length, left=0;
+      for (const [line,count] of counts) {
+        const text=count>1 ? line+' × '+count : line;
+        // Room is kept for the line that says how much was left out.
+        if (left || used+text.length+1>room-60) { left++; continue; }
+        lines.push(text); used+=text.length+1;
+      }
+      if (left) lines.push('… +'+left+' more; find them with workbench_browser_query {text}');
+      return lines.join('\n');
+    }
     const head=['viewport '+innerWidth+'x'+innerHeight+', document height '+Math.round(document.documentElement.scrollHeight)+', scrolled to '+Math.round(scrollY)];
     const page=getComputedStyle(document.documentElement);
     head.push('html {'+['bg:'+(hex(page.backgroundColor) || 'none'),'color:'+hex(page.color),'font:'+page.fontSize+'/'+page.fontWeight,'family:'+family(page.fontFamily)].join('; ')+'}');
@@ -1252,13 +1285,14 @@ export const browserPageSource = String.raw`(() => {
       }
     } catch {}
     if (tokens.length) head.push(':root variables: '+tokens.join('; '));
-    const room=Math.max(500,limit-head.join('\n').length-1);
+    const list=named(Math.floor(limit/3));
+    const room=Math.max(500,limit-head.join('\n').length-1-(list ? list.length+1 : 0));
     let body='';
     for (const [depth,count] of [[14,40],[10,24],[8,16],[6,12],[5,8],[4,6],[3,5],[2,4]]) {
       body=render(depth,count);
       if (body.length<=room) break;
     }
-    return head.join('\n')+'\n'+(body.length>room ? body.slice(0,room)+'\n…' : body);
+    return head.join('\n')+'\n'+(body.length>room ? body.slice(0,room)+'\n…' : body)+(list ? '\n'+list : '');
   }
   globalThis.__workbenchPage = {
     setRecording,flushFeedback,endFeedback:stopFeedback,

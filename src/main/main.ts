@@ -76,6 +76,7 @@ import { taskSkillTools, createTurnSkillService } from './task-skills';
 import { LocalMcp, localMcpTools } from './local-mcp';
 import { PagePreview, fastPreviewModel, previewResultTool, wantsPagePreview } from './page-preview';
 import { selectedLayout, isSelectedAppearance, recentLocalPreviews } from './selected-layout';
+import { askQuickEdit, quickEditModel, wantsQuickEdit, type PointedElement } from './quick-edit';
 import {
   elementRequirementTool,
   recordRequirementPreview,
@@ -1324,6 +1325,8 @@ async function runTurn(
   files: string[] = [],
   /** A spoken question: the page may be read and pointed at, never changed. */
   askOnly = false,
+  /** Said on a call: the reply is heard, and the pointer may rest on what is meant. */
+  spoken?: { pointed?: PointedElement },
 ) {
   const generateWorkflow = typeof access === 'object';
   const recording = generateWorkflow
@@ -1374,6 +1377,35 @@ async function runTurn(
       ? candidate
       : undefined;
   const focusedSelection = !!plainSelection && (Boolean(layout) || isSelectedAppearance(text));
+  // A plain change to the look of one element is answered away from the conversation: a quick
+  // model names the edit from the page outline alone. Earlier instructions and learned rules are
+  // not in front of it, so a page that has rules stays with the main assistant.
+  const quickInfo = agents.find(
+    (agent) => agent.id === 'claude' && agent.available && agent.supported,
+  );
+  const quickSelection =
+    store.data.settings.quickEdit !== false &&
+    !readonly &&
+    !askOnly &&
+    source === 'desktop' &&
+    !selectedElement &&
+    !mentions?.length &&
+    !selectedSkillNames.length &&
+    !images.length &&
+    !files.length &&
+    !sharing?.active &&
+    quickInfo?.path &&
+    supportsBrowser(conversationAgent(conversation)) &&
+    /^https?:/.test(browser.getState().url) &&
+    !knowledgeHub?.current(browser.getState().url) &&
+    !learning.hasApplicableRules(browser.getState().url) &&
+    wantsQuickEdit(text)
+      ? (quickEditModel(
+          modelCatalogs.get(
+            JSON.stringify(['claude', store.data.settings.workspace, quickInfo.path]),
+          )?.models ?? [],
+        ) ?? { model: 'haiku', effort: 'low' })
+      : undefined;
   assertTaskEnvironment();
   if (integrationWrite) throw new Error('请等待集成配置保存完成');
   if (practiceRun) throw new Error('请先完成或停止录制带做');
@@ -1471,7 +1503,7 @@ async function runTurn(
     id: randomUUID(),
     role: 'assistant',
     text: '',
-    ...(layout ? { localPreview: true as const } : {}),
+    ...(layout || quickSelection ? { localPreview: true as const } : {}),
     createdAt: Date.now(),
     status: 'streaming',
     tools: [],
@@ -1500,7 +1532,7 @@ async function runTurn(
   });
   emit({ type: 'conversation:updated', conversation });
   onAccepted?.();
-  if (!layout) {
+  if (!assistant.localPreview) {
     usage.start(assistant.id, info.id, modelSelection?.model);
     saveUsage();
   }
@@ -1685,7 +1717,82 @@ async function runTurn(
       }
       // A free-form or structurally ambiguous edit goes to the selected CLI with fresh evidence.
     }
-    if (layout) {
+    if (quickSelection && quickInfo?.path && web.getState().status === 'ready') {
+      const turn = active;
+      const startedAt = Date.now();
+      browser.allowAgentControl();
+      const task = await web.beginTask(assistant.id);
+      assistant.webSessionId = task.sessionId;
+      nativeContext = task.context;
+      if (turn.cancelled) throw new Error('任务已停止');
+      const outline = /<web_page_outline>[\s\S]*<\/web_page_outline>/.exec(task.context)?.[0];
+      if (outline) {
+        const workspace = path.join(app.getPath('userData'), 'runtime', 'quick-edit');
+        await mkdir(workspace, { recursive: true, mode: 0o700 });
+        const workerId = `${assistant.id}:quick`;
+        usage.start(workerId, 'claude', quickSelection.model);
+        saveUsage();
+        let model: ChatMessage['model'];
+        const edit = await askQuickEdit({
+          executablePath: quickInfo.path,
+          workspace,
+          selection: quickSelection,
+          request: text,
+          outline,
+          pointed: spoken?.pointed,
+          signal: turn.abort.signal,
+          onEvent: (event) => {
+            if (event.type === 'run-started') {
+              usage.bind(workerId, event.threadId, event.turnId, event.model, event.baseline);
+              model = event.model;
+            }
+            if (event.type === 'model') {
+              usage.reroute(event.threadId, event.turnId, event.model);
+              model = event.model;
+            }
+            if (event.type === 'usage')
+              usage.update(event.threadId, event.turnId, event.total, event.last);
+            if (['run-started', 'model', 'usage'].includes(event.type)) saveUsage();
+          },
+        });
+        const result =
+          edit && !turn.cancelled
+            ? await web.callTool('workbench_browser_edit', { ...edit })
+            : undefined;
+        const applied = !!result && !result.isError;
+        usage.finish(workerId, turn.cancelled ? 'cancelled' : applied ? 'completed' : 'failed');
+        saveUsage();
+        if (turn.cancelled) throw new Error('任务已停止');
+        if (applied) {
+          if (model) assistant.model = model;
+          onAgentEvent(conversation.id, assistant, {
+            type: 'tool',
+            call: {
+              id: `${workerId}:edit`,
+              name: 'workbench_browser_edit',
+              input: { ...edit },
+              status: 'done',
+              startedAt,
+              finishedAt: Date.now(),
+              output: result.text,
+            },
+          });
+          let name = '';
+          try {
+            name = String(JSON.parse(result.text).element?.name ?? '').slice(0, 24);
+          } catch {}
+          // On a call the reply is heard: finished work is only said to be done.
+          const message = spoken
+            ? '做好了。'
+            : `已改好${name ? `「${name}」` : ''}，这是当前页面上的预览，可以撤销。`;
+          onAgentEvent(conversation.id, assistant, { type: 'complete', text: message });
+          return message;
+        }
+        // The host gave up on its own attempt; that is not work the assistant left undone.
+        web.withdrawBlockedWrite();
+      }
+    }
+    if (assistant.localPreview) {
       delete assistant.localPreview;
       usage.start(assistant.id, info.id, modelSelection?.model);
       saveUsage();
@@ -2642,6 +2749,20 @@ async function invoke(action: string, payload: unknown) {
       throw error;
     }
     warmPreviewModels();
+    return store.data.settings;
+  }
+  if (action === 'settings:quick-edit') {
+    if (active || startingTurn) throw new Error('请在当前任务结束后更改快改设置');
+    const { enabled } = record(payload);
+    if (typeof enabled !== 'boolean') throw new Error('快改设置无效');
+    const previous = store.data.settings.quickEdit;
+    store.data.settings.quickEdit = enabled;
+    try {
+      await store.save();
+    } catch (error) {
+      store.data.settings.quickEdit = previous;
+      throw error;
+    }
     return store.data.settings;
   }
   if (action === 'settings:unattended') {
@@ -4244,6 +4365,7 @@ async function launch() {
           },
                  [],
           asked,
+          { pointed },
         );
       } finally {
         signal.removeEventListener('abort', cancel);

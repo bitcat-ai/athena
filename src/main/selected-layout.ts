@@ -61,6 +61,18 @@ export function isSelectedAppearance(text: string) {
   );
 }
 
+/** What a quick edit changed, without the element's whole description that its result carries. */
+function quickReceipt(tool?: { input?: unknown; output?: string }) {
+  return (
+    tool &&
+    JSON.stringify({
+      localPreview: true,
+      edit: tool.input,
+      editId: /"editId":\s*"([^"]+)"/.exec(tool.output ?? '')?.[1],
+    })
+  );
+}
+
 /** These local turns are present in Athena history but have never reached the provider thread. */
 export function recentLocalPreviews(messages: ChatMessage[]) {
   const previews = [];
@@ -73,7 +85,9 @@ export function recentLocalPreviews(messages: ChatMessage[]) {
       request: request.text.slice(0, 200),
       targets: request.mentions?.map((m) => m.name.slice(0, 100)),
       result: answer.text.slice(0, 240),
-      receipt: answer.tools?.find((t) => t.name === 'workbench_selection_layout')?.output,
+      receipt:
+        answer.tools?.find((t) => t.name === 'workbench_selection_layout')?.output ??
+        quickReceipt(answer.tools?.find((t) => t.name === 'workbench_browser_edit')),
     });
   }
   return previews.length

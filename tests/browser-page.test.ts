@@ -2549,6 +2549,68 @@ test(
 );
 
 test(
+  'the page outline lists what a person can name however deep it sits, and tells regions apart by their id',
+  { skip: !executable },
+  async (t) => {
+    const { page } = await fixture(t);
+    // A search button sixteen levels down, beside regions that differ only by id.
+    await page.evaluate(`(() => {
+      let form = '<form class="search"><textarea id="box" aria-label="搜索词"></textarea><span><button id="deep-submit" class="submit">搜索一下</button></span><span role="button" class="mic" aria-label="语音输入">🎤</span></form>';
+      for (let level = 12; level >= 1; level--) form = '<div class="wrap-' + level + '">' + form + '</div>';
+      const results = Array.from({ length: 12 }, (_, index) => '<div class="result"><h3><a href="#r' + index + '">结果 ' + index + '</a></h3><p>摘要 ' + index + '</p></div>').join('');
+      document.body.innerHTML =
+        '<div id="top">' + form + '</div>' +
+        '<div id="main">' + results + '</div>' +
+        '<div id="side"><h2>热搜榜</h2><input type="password" value="unusual-sensitive-value"><input type="hidden" name="h" value="x"><button style="display:none">看不见的按钮</button></div>' +
+        '<div id="foot"><a href="#help">帮助</a><button><svg width="12" height="12"></svg></button></div>';
+    })()`);
+    const outline = await bridge<string>(page, 'digest');
+    const lines = outline.split('\n');
+
+    // The tree stops above the button; the list of named elements does not.
+    assert.ok(!lines.some((line) => /^ +button#deep-submit/.test(line)), outline);
+    const start = lines.indexOf('named elements (selector "name"):');
+    assert.ok(start > 0, outline);
+    const named = lines.slice(start + 1);
+    assert.ok(named.includes('button#deep-submit.submit "搜索一下"'), outline);
+    assert.ok(named.includes('textarea#box "搜索词"'), outline);
+    assert.ok(named.includes('span.mic[role=button] "语音输入"'), outline);
+    assert.ok(named.includes('h2 "热搜榜"'), outline);
+    assert.ok(named.includes('a "帮助"'), outline);
+    // Links that differ only by their words are each named: that is what a person says.
+    assert.ok(named.includes('a "结果 0"') && named.includes('a "结果 11"'), outline);
+    // Nothing private, hidden or nameless.
+    for (const absent of ['unusual-sensitive-value', '看不见的按钮', 'input[', 'password'])
+      assert.ok(!named.join('\n').includes(absent), absent + '\n' + outline);
+    assert.ok(!named.includes('button'), outline);
+
+    // Regions without classes are not folded into the first one.
+    assert.ok(!/more like div#top/.test(outline), outline);
+    for (const region of ['div#top', 'div#main', 'div#side', 'div#foot'])
+      assert.ok(lines.some((line) => line.startsWith('  ' + region + ' ')), region + '\n' + outline);
+    // Siblings of one class still are.
+    assert.ok(lines.includes('    × 11 more like div.result'), outline);
+    assert.ok(outline.length <= 6000);
+
+    // Under a tight budget the list keeps a third of the room, what is in view first, and says
+    // how much it left out.
+    await page.evaluate(`(() => {
+      const list = document.createElement('ul');
+      list.id = 'many';
+      list.innerHTML = Array.from({ length: 300 }, (_, index) => '<li><a href="#m' + index + '">话题 ' + index + '</a></li>').join('');
+      document.body.appendChild(list);
+    })()`);
+    const tight = await bridge<string>(page, 'digest', 1500);
+    assert.ok(tight.length <= 1502, String(tight.length));
+    const tightLines = tight.split('\n');
+    const tightNamed = tightLines.slice(tightLines.indexOf('named elements (selector "name"):') + 1);
+    assert.ok(tightNamed.includes('button#deep-submit.submit "搜索一下"'), tight);
+    assert.match(tightNamed.at(-1)!, /^… \+\d+ more; find them with workbench_browser_query \{text\}$/);
+    assert.ok(tightNamed.join('\n').length <= 520, String(tightNamed.join('\n').length));
+  },
+);
+
+test(
   'two named siblings move together on the real start page; the form retains its row, the exact sheet can be undone, and replaced nodes lose it',
   { skip: !executable },
   async (t) => {

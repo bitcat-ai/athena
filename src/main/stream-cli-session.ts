@@ -577,7 +577,7 @@ export class StreamCliSession implements AgentSession {
         ...(this.options.previewOnly
           ? [
               '--system-prompt',
-              previewInstructions,
+              this.options.instructions ?? previewInstructions,
               '--disable-slash-commands',
               '--no-session-persistence',
             ]

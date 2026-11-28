@@ -467,3 +467,31 @@ test(
     }
   },
 );
+
+test(
+  'an attempt of the host that found no element can be withdrawn, and is then not work the agent left undone',
+  options,
+  async () => {
+    const f = await webFixture('/plain');
+    try {
+      await f.begin('host-attempt');
+      const missed = await f.runtime.callTool('workbench_browser_edit', {
+        selector: '#no-such-element',
+        styles: { color: 'rgb(200, 0, 0)' },
+      });
+      assert.equal(missed.isError, true);
+      assert.match(f.runtime.unresolvedResult('host-attempt') ?? '', /未执行/);
+      f.runtime.withdrawBlockedWrite();
+      assert.equal(f.runtime.unresolvedResult('host-attempt'), undefined);
+      // The agent carries on as if nothing had been tried.
+      const edited = await f.runtime.callTool('workbench_browser_edit', {
+        selector: 'body',
+        styles: { color: 'rgb(200, 0, 0)' },
+      });
+      assert.equal(edited.isError, undefined, edited.text);
+      assert.equal(f.runtime.unresolvedResult('host-attempt'), undefined);
+    } finally {
+      await f.cleanup();
+    }
+  },
+);

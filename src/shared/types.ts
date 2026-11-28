@@ -778,6 +778,11 @@ export interface Settings {
   localMcpReview?: string[];
   pagePreview?: boolean;
   /**
+   * A plain change to the look of one element is named by a quick model from the page outline
+   * and applied by the host, without a turn of the conversation's agent. On unless set to false.
+   */
+  quickEdit?: boolean;
+  /**
    * Nothing waits for a click: what an agent asks permission for is granted, and the host's own
    * confirmation cards (registering a repository, pushing a branch) pass by themselves.
    */

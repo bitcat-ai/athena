@@ -27,6 +27,8 @@ export interface AgentSessionOptions {
   onClose?: (reason: string) => void;
   /** A single bounded page insertion, isolated from files and general-purpose tools. */
   previewOnly?: boolean;
+  /** What a previewOnly session is told to do, in place of the first-viewport instructions. */
+  instructions?: string;
   /** Analyze a supplied recording without accessing the user's working environment. */
   evidenceOnly?: boolean;
 }

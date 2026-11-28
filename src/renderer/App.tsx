@@ -2167,6 +2167,34 @@ export default function App() {
               <Card className="learning-switch-card">
                 <Card.Content>
                   <Switch
+                    aria-label="快改外观"
+                    isSelected={settings.quickEdit !== false}
+                    isDisabled={busy}
+                    onChange={(enabled) =>
+                      void action<Settings>('settings:quick-edit', { enabled }).then((next) => {
+                        if (next) setSettings(next);
+                      })
+                    }
+                  >
+                    <Switch.Content>
+                      <span className="learning-switch-text">
+                        <strong>快改外观</strong>
+                        <small>
+                          只改一个元素外观的请求（如「把这个按钮改成蓝色」），由本机 Claude
+                          的快模型依据页面摘要直接改好，约 3 秒；拿不准时仍交给当前
+                          Agent。计入用量。
+                        </small>
+                      </span>
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                    </Switch.Content>
+                  </Switch>
+                </Card.Content>
+              </Card>
+              <Card className="learning-switch-card">
+                <Card.Content>
+                  <Switch
                     aria-label="免确认"
                     isSelected={settings.unattended === true}
                     isDisabled={busy}
