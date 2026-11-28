@@ -112,7 +112,7 @@ test('the host creates a Live session with client delegation and protects the fi
   assert.equal(request.url, 'https://api.openai.com/v1/live/sessions');
   assert.equal(new Headers(request.init.headers).get('Authorization'), `Bearer ${key}`);
   const body = JSON.parse(String(request.init.body));
-  assert.equal(body.session.model, 'gpt-live-1');
+  assert.equal(body.session.model, 'gpt-live-1.1');
   assert.deepEqual(body.session.delegation, { type: 'client' });
   assert.equal(body.session.store, false);
   assert.deepEqual(body.transport, { type: 'webrtc', sdp: offer });
@@ -436,6 +436,21 @@ test('syllables become sentences, so a request reads as it was spoken', () => {
     ),
     '用户（之前，已处理）：把按钮改成橙色\n语音助手（之前，已处理）：好了。\n用户（本次新增）：旁边那个输入框你看到了吗',
   );
+});
+
+test('the voice prompt hands over in the plain wording gpt-live-1.1 takes', async (t) => {
+  const call = await world(t);
+  await call.connect();
+  const trial = await world(t);
+  await trial.voice.configure(key);
+  await trial.voice.connect('request_t', '', offer, true);
+  const prompt = (w: typeof call): string =>
+    JSON.parse(String(w.requests[0].init.body)).session.instructions;
+  assert.match(prompt(call), /Delegate to the backend when:/);
+  assert.match(prompt(call), /Do not delegate when:/);
+  assert.match(prompt(trial), /Do not delegate to the backend\./);
+  // `<|SpawnThinking|>` is the literal gpt-live-1 was told to hand over with.
+  for (const text of [prompt(call), prompt(trial)]) assert.doesNotMatch(text, /SpawnThinking/);
 });
 
 test('a first-run trial talks without a conversation and carries nothing out', async (t) => {

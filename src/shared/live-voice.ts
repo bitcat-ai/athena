@@ -15,7 +15,7 @@ export interface VoiceTranscript {
   endMs: number;
 }
 
-export const LIVE_VOICE_MODEL = 'gpt-live-1';
+export const LIVE_VOICE_MODEL = 'gpt-live-1.1';
 
 /**
  * The call as sentences. Speech arrives a syllable at a time and both speakers can overlap, so
