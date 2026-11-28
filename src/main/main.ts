@@ -76,7 +76,13 @@ import { taskSkillTools, createTurnSkillService } from './task-skills';
 import { LocalMcp, localMcpTools } from './local-mcp';
 import { PagePreview, fastPreviewModel, previewResultTool, wantsPagePreview } from './page-preview';
 import { selectedLayout, isSelectedAppearance, recentLocalPreviews } from './selected-layout';
-import { askQuickEdit, quickEditModel, wantsQuickEdit, type PointedElement } from './quick-edit';
+import {
+  askQuickEdit,
+  locateQuickEdit,
+  quickEditModel,
+  wantsQuickEdit,
+  type PointedElement,
+} from './quick-edit';
 import {
   elementRequirementTool,
   recordRequirementPreview,
@@ -1755,9 +1761,20 @@ async function runTurn(
             if (['run-started', 'model', 'usage'].includes(event.type)) saveUsage();
           },
         });
-        const result =
+        // The target is found first, without changing the page: a miss, or an element of another
+        // kind than the words said, leaves nothing behind for the assistant to clear up.
+        const target =
           edit && !turn.cancelled
-            ? await web.callTool('workbench_browser_edit', { ...edit })
+            ? await locateQuickEdit(edit, text, spoken?.pointed, (args) =>
+                web.callTool('workbench_browser_query', args),
+              )
+            : undefined;
+        const result =
+          edit && target && !turn.cancelled
+            ? await web.callTool('workbench_browser_edit', {
+                ref: target.ref,
+                styles: edit.styles,
+              })
             : undefined;
         const applied = !!result && !result.isError;
         usage.finish(workerId, turn.cancelled ? 'cancelled' : applied ? 'completed' : 'failed');

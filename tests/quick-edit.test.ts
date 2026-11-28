@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   askQuickEdit,
+  fitsNamedKind,
+  locateQuickEdit,
   parseQuickEdit,
   quickEditInstructions,
   quickEditModel,
@@ -39,6 +41,9 @@ test('a quick edit is a short request to change how something looks, and nothing
     '把刚才的颜色撤销',
     '给标题加一个呼吸动画，颜色改成红色',
     '把登录按钮改成蓝色，然后实现点击后的跳转',
+    // A follow-up that names nothing, and a request for two things: both heard on a real call.
+    '嗯,我觉得来一个蓝色到灰色的渐变吧',
+    '把它的字体再放大一点,然后,嗯,背景颜色改成一个渐变',
     '把按钮改成蓝色。'.repeat(30),
   ])
     assert.equal(wantsQuickEdit(text), false, text);
@@ -202,4 +207,116 @@ test('a refusal, a failure, a late answer or a stop leaves the request to the ma
     } as never);
   });
   assert.equal(await ask(other, { pointed: { ref: 'doc:7', tag: 'a', name: '帮助' } }), undefined);
+});
+
+test('a word for a kind of thing restricts what may be changed: a button labelled 应用标题 is not the title', () => {
+  const button = { tag: 'button', role: 'button' };
+  const heading = { tag: 'h1', role: 'heading' };
+  // Said on a real call about a page whose form has a button 「应用标题」.
+  assert.equal(fitsNamedKind('帮我把应用标题的背景改为蓝色', button), false);
+  assert.equal(fitsNamedKind('帮我把应用标题的背景改为蓝色', heading), true);
+  // A title is often not a heading element; it is never a control.
+  assert.equal(fitsNamedKind('把标题改成红色', { tag: 'div' }), true);
+  assert.equal(fitsNamedKind('把标题改成红色', { tag: 'a', role: 'link' }), false);
+  assert.equal(fitsNamedKind('把搜索一下那个按钮改成蓝绿渐变', button), true);
+  assert.equal(fitsNamedKind('把搜索一下那个按钮改成蓝绿渐变', heading), false);
+  // Buttons are often links.
+  assert.equal(fitsNamedKind('把购买按钮改成红色', { tag: 'a', role: 'link' }), true);
+  // Both kinds said: the element may be either.
+  assert.equal(fitsNamedKind('把「应用标题」按钮改成蓝色', button), true);
+  assert.equal(fitsNamedKind('把帮助链接改成红色', { tag: 'a', role: 'link' }), true);
+  assert.equal(fitsNamedKind('把帮助链接改成红色', button), false);
+  assert.equal(fitsNamedKind('把搜索框的边框改成红色', { tag: 'textarea', role: 'textbox' }), true);
+  assert.equal(fitsNamedKind('把搜索框的边框改成红色', button), false);
+  // No kind said: no restriction.
+  assert.equal(fitsNamedKind('把搜索一下改成蓝色', button), true);
+  assert.equal(fitsNamedKind('把搜索一下改成蓝色', heading), true);
+});
+
+test('the edit is applied only to the one element it names, and only when that is the kind of thing that was said', async () => {
+  const asked: Array<Record<string, unknown>> = [];
+  const page =
+    (elements: Array<Record<string, unknown>>, truncated = false) =>
+    async (args: Record<string, unknown>) => {
+      asked.push(args);
+      return { text: JSON.stringify({ elements, truncated }) };
+    };
+  const styles = { 'background-color': '#0000ff' };
+  const button = { ref: 'doc:3', tag: 'button', role: 'button', name: '应用标题' };
+  const heading = { ref: 'doc:1', tag: 'h1', role: 'heading', name: '从想法出发。' };
+
+  // The real call: the quick model took the button whose label is the words that were said.
+  assert.equal(
+    await locateQuickEdit(
+      { selector: 'button', containing: '应用标题', styles },
+      '帮我把应用标题的背景改为蓝色',
+      undefined,
+      page([button]),
+    ),
+    undefined,
+  );
+  assert.deepEqual(asked.at(-1), { selector: 'button', text: '应用标题', limit: 8 });
+  assert.deepEqual(
+    await locateQuickEdit(
+      { selector: 'h1#headline', styles },
+      '帮我把应用标题的背景改为蓝色',
+      undefined,
+      page([heading]),
+    ),
+    heading,
+  );
+  // One element, or the one that nth names; never a guess among several.
+  assert.equal(
+    await locateQuickEdit(
+      { selector: 'button', styles },
+      '把按钮改成蓝色',
+      undefined,
+      page([button, { ...button, ref: 'doc:4' }]),
+    ),
+    undefined,
+  );
+  assert.deepEqual(
+    await locateQuickEdit(
+      { selector: 'button', nth: 2, styles },
+      '把第二个按钮改成蓝色',
+      undefined,
+      page([button, { ...button, ref: 'doc:4' }]),
+    ),
+    { ...button, ref: 'doc:4' },
+  );
+  assert.deepEqual(asked.at(-1), { selector: 'button', limit: 8 });
+  assert.equal(
+    await locateQuickEdit(
+      { selector: 'button', nth: 3, styles },
+      '把第三个按钮改成蓝色',
+      undefined,
+      page([button]),
+    ),
+    undefined,
+  );
+  assert.equal(
+    await locateQuickEdit({ selector: '#gone', styles }, '把按钮改成蓝色', undefined, page([])),
+    undefined,
+  );
+  assert.equal(
+    await locateQuickEdit(
+      { selector: 'button', styles },
+      '把按钮改成蓝色',
+      undefined,
+      async () => ({ text: '页面尚未就绪', isError: true }),
+    ),
+    undefined,
+  );
+  // The pointed element is not looked up again, and is held to the same rule.
+  const before = asked.length;
+  const pointed = { ref: 'doc:7', tag: 'a', role: 'link', name: '帮助' };
+  assert.deepEqual(
+    await locateQuickEdit({ ref: 'doc:7', styles }, '把这个改成红色', pointed, page([])),
+    pointed,
+  );
+  assert.equal(
+    await locateQuickEdit({ ref: 'doc:7', styles }, '把这个标题改成红色', pointed, page([])),
+    undefined,
+  );
+  assert.equal(asked.length, before);
 });

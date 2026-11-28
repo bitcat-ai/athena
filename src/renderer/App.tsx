@@ -2181,7 +2181,7 @@ export default function App() {
                         <strong>快改外观</strong>
                         <small>
                           只改一个元素外观的请求（如「把这个按钮改成蓝色」），由本机 Claude
-                          的快模型依据页面摘要直接改好，约 3 秒；拿不准时仍交给当前
+                          的快模型依据页面摘要直接改好，通常 3 到 5 秒；拿不准时仍交给当前
                           Agent。计入用量。
                         </small>
                       </span>
