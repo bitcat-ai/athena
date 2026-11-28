@@ -138,12 +138,21 @@ export function SandboxSettings({ conversations }: { conversations: Map<string, 
     });
   };
   const source = (instance: SandboxInstanceView) =>
-    instance.origin === 'user'
-      ? '自建'
-      : instance.origin === 'legacy'
+    instance.external
+      ? '业务沙箱'
+      : instance.origin === 'user'
+        ? '自建'
+        : instance.origin === 'legacy'
         ? '对话已删除'
         : `对话「${conversations.get(instance.conversationId ?? '') || '未命名'}」`;
   const recycle = (instance: SandboxInstanceView) => {
+    // The business keeps it running; Athena uses it and leaves its lifetime alone.
+    if (instance.external)
+      return [
+        instance.lastUsedAt ? `上次使用 ${span(now - instance.lastUsedAt)}前` : '这次启动后还没用过',
+        ...(instance.busy ? ['正在使用'] : []),
+        '由业务方常驻，Athena 只使用，不回收',
+      ].join(' · ');
     const parts = [`上次使用 ${span(now - instance.lastUsedAt)}前`];
     if (instance.busy) parts.push('正在使用');
     else if (instance.stopsAt)
@@ -273,7 +282,7 @@ export function SandboxSettings({ conversations }: { conversations: Map<string, 
                     打开预览
                   </ActionButton>
                 )}
-                {instance.origin !== 'legacy' && (
+                {instance.origin !== 'legacy' && !instance.external && (
                   <ActionButton
                     variant="secondary"
                     isDisabled={
@@ -296,38 +305,42 @@ export function SandboxSettings({ conversations }: { conversations: Map<string, 
                         : '启动'}
                   </ActionButton>
                 )}
-                <ActionButton
-                  aria-pressed={instance.keep}
-                  isDisabled={disabled}
-                  onPress={() =>
-                    void run(
-                      'sandbox:instance/keep',
-                      { id: instance.id, keep: !instance.keep },
-                      'keep:' + instance.id,
-                    )
-                  }
-                >
-                  {instance.keep ? '取消保留' : '保留'}
-                </ActionButton>
-                <ActionButton
-                  className="sandbox-remove"
-                  isDisabled={Boolean(pending) || !ready(instance.provider)}
-                  onPress={() => {
-                    if (confirming !== instance.id) return setConfirming(instance.id);
-                    setConfirming('');
-                    void run(
-                      'sandbox:instance/remove',
-                      { id: instance.id },
-                      'remove:' + instance.id,
-                    );
-                  }}
-                >
-                  {acting && pending.startsWith('remove')
-                    ? '删除中…'
-                    : confirming === instance.id
-                      ? '确认删除文件'
-                      : '删除'}
-                </ActionButton>
+                {!instance.external && (
+                  <>
+                    <ActionButton
+                      aria-pressed={instance.keep}
+                      isDisabled={disabled}
+                      onPress={() =>
+                        void run(
+                          'sandbox:instance/keep',
+                          { id: instance.id, keep: !instance.keep },
+                          'keep:' + instance.id,
+                        )
+                      }
+                    >
+                      {instance.keep ? '取消保留' : '保留'}
+                    </ActionButton>
+                    <ActionButton
+                      className="sandbox-remove"
+                      isDisabled={Boolean(pending) || !ready(instance.provider)}
+                      onPress={() => {
+                        if (confirming !== instance.id) return setConfirming(instance.id);
+                        setConfirming('');
+                        void run(
+                          'sandbox:instance/remove',
+                          { id: instance.id },
+                          'remove:' + instance.id,
+                        );
+                      }}
+                    >
+                      {acting && pending.startsWith('remove')
+                        ? '删除中…'
+                        : confirming === instance.id
+                          ? '确认删除文件'
+                          : '删除'}
+                    </ActionButton>
+                  </>
+                )}
               </div>
             </li>
           );

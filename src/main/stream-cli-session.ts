@@ -71,6 +71,8 @@ interface Run {
   browserTools?: AgentMcpServer;
   browserConfig?: string;
   browserCalls?: Set<string>;
+  /** Calls of a host tool by its bare name: the CLI answers them itself with "no such tool". */
+  slips?: Set<string>;
 }
 
 // Deliberately a small YAML subset: no aliases, tags, merges or executable configuration.
@@ -501,7 +503,7 @@ export class StreamCliSession implements AgentSession {
       run,
       [
         prompt,
-        context ? `<task_context>\n${context}\n</task_context>` : '',
+        context ? `<task_context>\n${this.wired(context)}\n</task_context>` : '',
         selectedSnapshot
           ? `<selected_element_snapshot>\n${selectedSnapshot}\n</selected_element_snapshot>`
           : '',
@@ -520,6 +522,22 @@ export class StreamCliSession implements AgentSession {
       this.stop(run, '无法启动本机 CLI，请检查安装与受限模式支持');
     });
     return run.done;
+  }
+  /**
+   * Claude knows the host's tools as `mcp__athena__<name>`, while the host's own notes and
+   * Skills name them plainly. The turn's context is rewritten to the names the model has, and
+   * says so once for the names that reach it later in tool results and Skill texts.
+   */
+  private wired(context: string) {
+    if (this.options.cli !== 'claude' || !this.options.tools.length) return context;
+    const names = this.options.tools
+      .map((tool) => tool.name)
+      .sort((a, b) => b.length - a.length)
+      .map((name) => name.replace(/[^A-Za-z0-9_]/g, '\\$&'));
+    return [
+      '工具名：Athena 的工具在你这里都带前缀 mcp__athena__，例如 mcp__athena__workbench_browser_edit。工具返回和 Skill 正文里出现的 workbench_*、web_*、athena_* 名字指的是同名的带前缀工具，调用时加上前缀。',
+      context.replace(new RegExp(`(?<![A-Za-z0-9_])(${names.join('|')})(?![A-Za-z0-9_])`, 'g'), 'mcp__athena__$1'),
+    ].join('\n');
   }
   private async arguments(run: Run, selection?: ModelSelection): Promise<string[]> {
     const resume = run.expectedSession ? ['--resume', run.expectedSession] : [];
@@ -993,6 +1011,12 @@ export class StreamCliSession implements AgentSession {
           run.browserCalls.add(block.id);
           continue;
         }
+        // A host tool called by its bare name: the CLI itself answers that there is no such tool,
+        // and the model calls it again by the name it has. Nothing ran, so the turn goes on.
+        if (run.browserTools && this.options.tools.some((tool) => block.name === tool.name)) {
+          if (typeof block.id === 'string') (run.slips ??= new Set()).add(block.id);
+          continue;
+        }
         if (!['Read', 'Glob', 'Grep', 'Skill'].includes(block.name)) {
           this.stop(run, 'CLI 返回了已禁用的工具调用');
           return;
@@ -1021,6 +1045,7 @@ export class StreamCliSession implements AgentSession {
       for (const block of Array.isArray(r.message?.content) ? r.message.content : []) {
         if (block.type !== 'tool_result') continue;
         if (run.browserCalls?.delete(block.tool_use_id)) continue;
+        if (run.slips?.delete(block.tool_use_id)) continue;
         const call = this.calls.get(block.tool_use_id);
         if (
           !call ||
@@ -1030,12 +1055,11 @@ export class StreamCliSession implements AgentSession {
           this.stop(run, 'Claude 未返回匹配的原生工具结果');
           return;
         }
+        // A read that failed (no such file, a binary file) is shown as failed and told to the
+        // model by the CLI, which goes on with what it has. A tool refused for lack of permission
+        // still ends the turn: the result record names it.
         call.status = block.is_error === true ? 'error' : 'done';
         this.emit({ type: 'tool', call: { ...call } });
-        if (call.status === 'error') {
-          this.stop(run, 'Claude 原生工具执行失败');
-          return;
-        }
       }
     }
     if (r.type === 'result') {

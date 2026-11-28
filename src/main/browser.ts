@@ -667,6 +667,16 @@ export class BrowserRuntime {
   private downloads = new Map<string, DownloadEntry>();
   private recordingScope?: { tabId: string; origin: string };
   private recordingStopAt?: number;
+  private clickWatches: Array<{
+    step: RecordedStep;
+    tabId: string;
+    frame: FrameContext;
+    interaction?: number;
+    at: number;
+    requests: number;
+    navigated: boolean;
+    timer: NodeJS.Timeout;
+  }> = [];
   private downloadLinks: {
     frame: FrameContext;
     documentId: string;
@@ -1681,6 +1691,8 @@ export class BrowserRuntime {
       } catch {}
     });
     channel.on('Page.frameNavigated', (p) => {
+      if (!p.frame.parentId)
+        for (const watch of this.clickWatches) if (watch.tabId === tab.info.id) watch.navigated = true;
       const frame = this.registerFrame(tab, p.frame, channel);
       this.invalidateFrame(tab, frame);
       if (root && !p.frame.parentId) {
@@ -1725,6 +1737,7 @@ export class BrowserRuntime {
       const frame = tab.frames.get(p.frameId);
       if (frame) frame.url = p.url;
       if (p.frameId === tab.mainFrameId) {
+        for (const watch of this.clickWatches) if (watch.tabId === tab.info.id) watch.navigated = true;
         this.updateTab(tab, { url: p.url });
         void this.refreshTab(tab);
         this.preloadOutline(tab);
@@ -1758,6 +1771,10 @@ export class BrowserRuntime {
       ),
     );
     channel.on('Network.requestWillBeSent', (p) => {
+      // A call to a server or a new document after a click is that click's doing, as far as
+      // can be seen; pictures, styles and scripts loading are not counted.
+      if (['XHR', 'Fetch', 'Document'].includes(p.type))
+        for (const watch of this.clickWatches) if (watch.tabId === tab.info.id) watch.requests++;
       if (!SETTLE_RESOURCES.has(p.type)) return;
       tab.requests.set(p.requestId, Date.now());
       if (tab.requests.size > 500) tab.requests.delete(tab.requests.keys().next().value!);
@@ -4453,6 +4470,8 @@ export class BrowserRuntime {
         void this.syncFrameRecording(tab, frame).catch(() => {});
   }
   private clearRecordingSession() {
+    for (const watch of this.clickWatches) clearTimeout(watch.timer);
+    this.clickWatches = [];
     this.recording = undefined;
     this.recordingScope = undefined;
     this.downloadLinks = [];
@@ -4535,7 +4554,7 @@ export class BrowserRuntime {
             await this.bridge(
               tab,
               frame,
-              'globalThis.__workbenchPage.flushScroll();globalThis.__workbenchPage.flushFeedback()',
+              'globalThis.__workbenchPage.flushScroll();globalThis.__workbenchPage.flushFeedback();globalThis.__workbenchPage.endFeedback?.()',
             );
           } catch (error) {
             if (this.tabs.get(tab.info.id) === tab && tab.frames.get(frame.id) === frame)
@@ -4560,6 +4579,8 @@ export class BrowserRuntime {
         await wait(50);
       }
       if (this.recording !== current) throw new Error('录制状态已变化，请重新检查记录');
+      // A click still being followed is closed with what was seen so far.
+      for (const watch of [...this.clickWatches]) this.finishClick(watch);
       const recording = structuredClone({ ...current, endedAt: Date.now() });
       this.clearRecordingSession();
       return recording;
@@ -4585,6 +4606,7 @@ export class BrowserRuntime {
         'undo',
         'download-link',
         'feedback',
+        'response',
       ].includes(event.kind) ||
       !['human', 'agent'].includes(event.source)
     )
@@ -4595,10 +4617,23 @@ export class BrowserRuntime {
     if (
       this.recordingStopAt !== undefined &&
       (!Number.isFinite(event.at) || event.at > this.recordingStopAt) &&
-      !['download-link', 'feedback', 'scroll'].includes(event.kind)
+      !['download-link', 'feedback', 'scroll', 'response'].includes(event.kind)
     )
       return;
     frame.documentId = event.docId;
+    if (event.kind === 'response') {
+      // The page's own count for the click it belongs to; the click's entry is closed with it.
+      const watch = this.clickWatches.find(
+        (item) => item.frame === frame && item.interaction === event.interaction,
+      );
+      if (watch && event.recordingId === this.recording.id)
+        this.finishClick(
+          watch,
+          Number.isSafeInteger(event.changes) && event.changes >= 0 ? event.changes : undefined,
+          Number.isSafeInteger(event.elapsed) && event.elapsed >= 0 ? event.elapsed : undefined,
+        );
+      return;
+    }
     if (event.kind === 'feedback') {
       if (
         event.recordingId !== this.recording.id ||
@@ -4675,9 +4710,49 @@ export class BrowserRuntime {
       tabId: tab.info.id,
       frameId: frame.id,
       editId,
+      ...(event.kind === 'click' && (event.preview === 'user' || event.preview === 'agent')
+        ? { preview: event.preview }
+        : {}),
     });
-    if (event.kind === 'click' && step)
+    if (event.kind === 'click' && step) {
       this.rememberDownloadLink(frame, event.docId, event.href, step);
+      this.watchClick(tab, frame, step, event.interaction);
+    }
+  }
+  /**
+   * Follows a click for a moment to note what the page did: requests and a change of address
+   * are counted here, changes to the page's content by the page itself. The next click in the
+   * same tab, the page's report, or two seconds end it, whichever comes first.
+   */
+  private watchClick(tab: TabSession, frame: FrameContext, step: RecordedStep, interaction: unknown) {
+    for (const open of this.clickWatches.filter((item) => item.tabId === tab.info.id))
+      this.finishClick(open);
+    const watch = {
+      step,
+      tabId: tab.info.id,
+      frame,
+      interaction: Number.isSafeInteger(interaction) ? (interaction as number) : undefined,
+      at: Date.now(),
+      requests: 0,
+      navigated: false,
+      timer: setTimeout(() => this.finishClick(watch), 2000),
+    };
+    this.clickWatches.push(watch);
+  }
+  private finishClick(watch: (typeof this.clickWatches)[number], changes?: number, within?: number) {
+    const at = this.clickWatches.indexOf(watch);
+    if (at < 0) return;
+    this.clickWatches.splice(at, 1);
+    clearTimeout(watch.timer);
+    const step = this.recording?.steps.find((item) => item.id === watch.step.id);
+    if (!step) return;
+    step.response = {
+      within: within ?? Date.now() - watch.at,
+      requests: watch.requests,
+      ...(changes === undefined ? {} : { changes }),
+      navigated: watch.navigated,
+    };
+    if (!this.recordingScope) this.options.onStep(structuredClone(step));
   }
   private rememberDownloadLink(
     frame: FrameContext,

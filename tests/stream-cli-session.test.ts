@@ -40,9 +40,9 @@ process.stdin.setEncoding('utf8'); process.stdin.on('data',s=>input+=s); process
  if(mode==='missing-session'){process.exitCode=1;return;}
  if(mode==='invalid-json'){process.stdout.write('not json\\n');return;}
  if(mode==='no-init'){result();return;}
- out(cli==='gemini'?{type:'init',session_id:id,model:'auto'}:{type:'system',subtype:'init',session_id:id,model:'configured-alias',...(mode==='browser-tools'?{mcp_servers:[{name:'athena',status:'connected'}],tools:['mcp__athena__web_status']}:{} )});
+ out(cli==='gemini'?{type:'init',session_id:id,model:'auto'}:{type:'system',subtype:'init',session_id:id,model:'configured-alias',...((mode==='browser-tools'||mode==='bare-tool')?{mcp_servers:[{name:'athena',status:'connected'}],tools:['mcp__athena__web_status']}:{} )});
  if(mode==='wrong-session') return;
- if(mode==='browser-tools') {
+ if((mode==='browser-tools'||mode==='bare-tool')) {
   void (async()=>{
    const configPath=args[args.indexOf('--mcp-config')+1];
    const definition=JSON.parse(fs.readFileSync(configPath,'utf8')).mcpServers.athena;
@@ -52,6 +52,7 @@ process.stdin.setEncoding('utf8'); process.stdin.on('data',s=>input+=s); process
    const pending=new Map(); require('node:readline').createInterface({input:child.stdout}).on('line',line=>{const r=JSON.parse(line);pending.get(r.id)?.(r);pending.delete(r.id);});
    const request=(id,method,params)=>new Promise(resolve=>{pending.set(id,resolve);child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\\n');});
    await request('init','initialize',{}); await request('list','tools/list');
+   if(mode==='bare-tool') { out({type:'assistant',message:{role:'assistant',content:[{type:'tool_use',id:'slip-1',name:'web_status',input:{}}]}}); out({type:'user',message:{role:'user',content:[{type:'tool_result',tool_use_id:'slip-1',is_error:true,content:'<tool_use_error>Error: No such tool available: web_status</tool_use_error>'}]}}); }
    out({type:'assistant',message:{role:'assistant',content:[{type:'tool_use',id:'call-1',name:'mcp__athena__web_status',input:{}}]}});
    const response=await request('action','tools/call',{name:'web_status',arguments:{}});
    child.stdin.end();
@@ -810,11 +811,12 @@ for (const mode of ['read-success', 'read-error', 'read-pending']) {
   test(`Claude native ${mode} tracks real read evidence and never converts failure to success`, async () => {
     const f = await fixture('claude', mode);
     try {
-      if (mode === 'read-success') {
+      if (mode !== 'read-pending') {
+        // A read that failed is shown as failed, never as done; the model was told and the turn goes on.
         await f.session.send('Read evidence');
         assert.deepEqual(
           f.events.filter((event) => event.type === 'tool').map((event) => event.call.status),
-          ['running', 'done'],
+          ['running', mode === 'read-error' ? 'error' : 'done'],
         );
         assert.equal(JSON.stringify(f.events).includes('HIDDEN_TOOL_OUTPUT'), false);
       } else {
@@ -1121,6 +1123,30 @@ test('Claude native MCP configuration routes browser calls and is revoked after 
   assert.equal(f.session.matchesConfiguration(f.directory, f.executablePath, []), false);
 });
 
+
+test('Claude is told the host tools by the names it has, and a call by the bare name does not end the turn', async (t) => {
+  const tool = {
+    name: 'web_status',
+    description: 'Browser status',
+    inputSchema: { type: 'object', properties: {} },
+  };
+  const f = await fixture('claude', 'bare-tool', undefined, true, [tool]);
+  t.after(f.cleanup);
+  // The first call uses the bare name: the CLI has no such tool, nothing runs, and the turn goes on.
+  await f.session.send('read the browser', '先用 web_status 查看浏览器；web_status_more 和 my_web_status 不是工具。');
+  assert.equal(f.hostCalls(), 1);
+  assert.deepEqual(
+    f.events.filter((event) => event.type === 'tool').map((event) => event.call.status),
+    ['running', 'done'],
+  );
+  const [call] = await f.logs();
+  assert.match(call.input, /工具名：Athena 的工具在你这里都带前缀 mcp__athena__/);
+  assert.match(call.input, /先用 mcp__athena__web_status 查看浏览器；web_status_more 和 my_web_status 不是工具。/);
+  // A tool that is not the host's is still a reason to stop.
+  const other = await fixture('claude', 'tool-disabled', undefined, true, [tool]);
+  t.after(other.cleanup);
+  await assert.rejects(other.session.send('write a file'), /已禁用的工具调用|网页工具/);
+});
 
 test('Claude evidence analysis disables workspace instructions, native tools, MCP and skills', async (t) => {
   const f = await fixture('claude', 'normal', undefined, false, [], true);

@@ -373,6 +373,15 @@ export interface RecordedStep {
     status: 'started' | 'completed' | 'canceled' | 'unknown';
     origin: 'link' | 'page';
   };
+  /**
+   * What the page did in the moments after a click, as far as the browser saw: requests sent
+   * to a server, changes to the page's own content, a move to another address. `changes` is
+   * absent when the page could not say (its document went away). Nothing here proves that a
+   * request succeeded; all zeros means the click had no visible effect.
+   */
+  response?: { within: number; requests: number; changes?: number; navigated: boolean };
+  /** The target was drawn on the page as a preview, by the agent or the user; the site has no such element. */
+  preview?: 'user' | 'agent';
 }
 export interface Recording {
   practice?: {
@@ -724,6 +733,8 @@ export interface Conversation {
   selection?: TaskSelection;
   /** MCP capabilities selected independently from Skills. */
   mcpSelection?: string[];
+  /** Where the work on a business page stands; see `shared/delivery.ts`. */
+  delivery?: import('./delivery').DeliveryState;
   /** 归档时间。缺省表示未归档；归档只是从主列表收起，记录本身保留。 */
   archivedAt?: number;
 }
@@ -766,6 +777,11 @@ export interface Settings {
   localMcpEnabled?: string[];
   localMcpReview?: string[];
   pagePreview?: boolean;
+  /**
+   * Nothing waits for a click: what an agent asks permission for is granted, and the host's own
+   * confirmation cards (registering a repository, pushing a branch) pass by themselves.
+   */
+  unattended?: boolean;
 }
 export interface CodexConnectionState {
   status: 'idle' | 'starting' | 'ready' | 'error';
@@ -807,6 +823,7 @@ export type AppEvent =
   | { type: 'local-mcp:state'; state: import('./local-mcp').LocalMcpState }
   | { type: 'sandbox:state'; state: import('./sandbox').LocalSandboxView }
   | { type: 'sandbox:instances'; state: import('./sandbox').SandboxInstancesState }
+  | { type: 'conversation:delivery'; conversationId: string; state: import('./delivery').DeliveryState }
   | {
       type: 'sandbox:pip';
       state?: import('./sandbox').SandboxPipState;

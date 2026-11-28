@@ -2,6 +2,7 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
+import { tableSummary } from './download-summary';
 import { BrowserRuntime, domPreviewTools, domReadTools, normalizeBrowserUrl } from './browser';
 import type { SelectedLayout } from './selected-layout';
 import { AgentBrowserServer, type AgentBrowserDownload } from './agent-browser-server';
@@ -627,6 +628,9 @@ export class WebRuntime {
           artifact,
         });
         text += `\nAthena verified artifact: ${JSON.stringify(artifact)}`;
+        // A table that was exported can be checked against the page without opening it by hand.
+        const table = await tableSummary(file);
+        if (table) text += `\n${table}`;
       }
       if (!failed && ['snapshot', 'read', 'grep'].includes(native) && args.sensitive !== true) {
         const observationId = task.execution.observe(text, pageId);

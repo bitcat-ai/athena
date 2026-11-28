@@ -377,6 +377,12 @@ export default function App() {
   const [browser, setBrowser] = useState<BrowserState>(emptyBrowser);
   const [web, setWeb] = useState<WebExecutorState>({ status: 'stopped' });
   const [sandboxPips, setSandboxPips] = useState<SandboxPipState[]>([]);
+  // The sandbox window in use sits in front of the others, and stays there until another is used.
+  const [frontPip, setFrontPip] = useState<string>();
+  useEffect(() => {
+    const running = sandboxPips.filter((pip) => pip.running).map((pip) => `${pip.conversationId}:${pip.target}`);
+    if (running.length) setFrontPip((front) => (front && running.includes(front) ? front : running.at(-1)));
+  }, [sandboxPips]);
   const [sandboxEnabled, setSandboxEnabled] = useState(false);
   const [nativeRecordId, setNativeRecordId] = useState<string>();
   const [feishu, setFeishu] = useState<FeishuState>(emptyFeishu);
@@ -1509,7 +1515,8 @@ export default function App() {
     requestAnimationFrame(focusComposer);
   };
   const analyze = async (id: string) => {
-    const result = await action<{ conversationId: string }>('recording:analyze', { id });
+    // The conversation in view goes along: a recording of what it drew on the page is answered there.
+    const result = await action<{ conversationId: string }>('recording:analyze', { id, conversationId });
     if (result) {
       setConversationId(result.conversationId);
       stickToBottom.current = true;
@@ -2161,6 +2168,33 @@ export default function App() {
                   </Switch>
                 </Card.Content>
               </Card>
+              <Card className="learning-switch-card">
+                <Card.Content>
+                  <Switch
+                    aria-label="免确认"
+                    isSelected={settings.unattended === true}
+                    isDisabled={busy}
+                    onChange={(enabled) =>
+                      void action<Settings>('settings:unattended', { enabled }).then((next) => {
+                        if (next) setSettings(next);
+                      })
+                    }
+                  >
+                    <Switch.Content>
+                      <span className="learning-switch-text">
+                        <strong>免确认</strong>
+                        <small>
+                          Agent 请求的权限一律放行，登记仓库、推送分支等确认卡自动通过，任务中途不再等你点击。
+                          Agent 可以不经询问在本机执行命令和修改文件，只在信任当前任务时开启。
+                        </small>
+                      </span>
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                    </Switch.Content>
+                  </Switch>
+                </Card.Content>
+              </Card>
               <details className="runtime-installations">
                 <summary>本机 CLI 检测详情</summary>
                 <div className="agent-settings-list">
@@ -2787,6 +2821,7 @@ export default function App() {
                   <SandboxPip
                     key={`${sandboxPip.conversationId}:${sandboxPip.target}`}
                     index={index}
+                    front={frontPip === `${sandboxPip.conversationId}:${sandboxPip.target}`}
                     state={sandboxPip}
                     onClose={() =>
                       void action('sandbox:pip/close', {

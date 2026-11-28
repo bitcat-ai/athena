@@ -15,6 +15,17 @@ const skills = [
     title: '客户材料核对',
     description: '在客户运营页面筛选客户、逐项核对资料完整性，整理缺件与可交付材料。',
   },
+  {
+    name: 'page-sketch',
+    title: '在页面上画改动',
+    description: '按用户的话在业务页面上直接画出改动（按钮、列、文案）：怎样画得像页面原生的，用户说不好时怎样改。',
+  },
+  {
+    name: 'page-delivery',
+    title: '页面改动交付',
+    description:
+      '把画在业务页面上的改动变成真实代码：需求文档、技术方案、在业务沙箱里实施、分支与合并请求、页面验证，每一步做到什么程度。',
+  },
 ];
 
 export const taskSkillTools: BrowserTool[] = [

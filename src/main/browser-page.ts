@@ -623,8 +623,12 @@ export const browserPageSource = String.raw`(() => {
   }
   function stopFeedback() {
     if(!feedbackWindow) return;
-    feedbackWindow.observer.disconnect(); clearTimeout(feedbackWindow.timer);
-    cancelAnimationFrame(feedbackWindow.frame); feedbackWindow=undefined;
+    const ended=feedbackWindow;
+    ended.observer.disconnect(); clearTimeout(ended.timer); cancelAnimationFrame(ended.frame);
+    // What the page itself did after a click, counted while the window was open. Sent before the
+    // window is forgotten, so it carries the click's interaction number.
+    if(ended.click) send({kind:'response',recordingId,changes:ended.changes,elapsed:Math.round(performance.now()-ended.opened)});
+    feedbackWindow=undefined;
   }
   function feedbackMessage(role,text) {
     const window=feedbackWindow;
@@ -644,11 +648,14 @@ export const browserPageSource = String.raw`(() => {
     if(sensitive(el)) {stopFeedback();return;}
     if(feedbackWindow) flushFeedback();
     stopFeedback();
-    const observer=new MutationObserver(()=>{
-      if(feedbackWindow && !feedbackWindow.frame) feedbackWindow.frame=requestAnimationFrame(flushFeedback);
+    const observer=new MutationObserver(records=>{
+      if(!feedbackWindow) return;
+      // Athena's own layer over the page is not the page's doing.
+      for(const record of records) if(!overlays.has(record.target) && !overlays.has(record.target.parentNode)) feedbackWindow.changes++;
+      if(!feedbackWindow.frame) feedbackWindow.frame=requestAnimationFrame(flushFeedback);
     });
     feedbackWindow={interaction:++interactionSequence,seen:new Set(visibleFeedback().keys()),count:0,deadline:performance.now()+1800,observer,
-      frame:0,timer:setTimeout(stopFeedback,1800)};
+      frame:0,timer:setTimeout(stopFeedback,1800),click:event.type==='click',changes:0,opened:performance.now()};
     observer.observe(document,{subtree:true,childList:true,characterData:true,attributes:true,
       attributeFilter:['role','class','style','aria-hidden','hidden']});
   }
@@ -724,7 +731,10 @@ export const browserPageSource = String.raw`(() => {
     }
     armFeedback(event,el);
     const target=describe(el);
-    if (target) {send({kind:'click',target,href,scopeText:scopeText(el)});if(source==='agent' && !fieldWatch) feedback(target.ref,'applied');}
+    // A preview drawn on the page is not the site's own: say so, and who drew it.
+    let preview;
+    for(const patch of patches.values()) if(patch.inserted && patch.el && patch.el.isConnected && patch.el.contains(el)) {preview=patch.by==='human' ? 'user' : 'agent';break;}
+    if (target) {send({kind:'click',target,href,scopeText:scopeText(el),preview});if(source==='agent' && !fieldWatch) feedback(target.ref,'applied');}
   },true);
   document.addEventListener('input', event=> {
     if (!event.isTrusted && source!=='agent') return;
@@ -1251,7 +1261,7 @@ export const browserPageSource = String.raw`(() => {
     return head.join('\n')+'\n'+(body.length>room ? body.slice(0,room)+'\n…' : body);
   }
   globalThis.__workbenchPage = {
-    setRecording,flushFeedback,
+    setRecording,flushFeedback,endFeedback:stopFeedback,
     docId,
     setActor(value) { if(actorId!==value) flushScroll(); actorId=value; },
     flushScroll,

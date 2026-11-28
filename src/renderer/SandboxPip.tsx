@@ -32,6 +32,7 @@ function savedOffset(key: string, index: number): Offset {
 export function SandboxPip({
   state,
   index,
+  front,
   onClose,
   onExpand,
   onConnect,
@@ -39,6 +40,8 @@ export function SandboxPip({
 }: {
   state: SandboxPipState;
   index: number;
+  /** In use most recently: drawn above the other sandbox windows. */
+  front?: boolean;
   onClose: () => void;
   onExpand: () => void;
   onConnect: () => void;
@@ -104,7 +107,7 @@ export function SandboxPip({
   return (
     <section
       ref={card}
-      className={`sandbox-pip ${state.running ? 'is-running' : ''}`}
+      className={`sandbox-pip ${state.running ? 'is-running' : ''} ${front ? 'is-front' : ''}`}
       aria-label={`${state.name ?? '独立沙箱'}预览`}
       data-target={state.target}
       style={{ right: offset.right, top: offset.top }}

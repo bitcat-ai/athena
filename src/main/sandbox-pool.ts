@@ -84,6 +84,28 @@ interface SandboxRecord {
   lastUsedAt: number;
   keep: boolean;
 }
+/**
+ * A Coder workspace Athena did not create and only uses, such as the one a business keeps its
+ * code and its running service in. It is on the list and its work shows like any sandbox's, but
+ * it is no record: nothing saves, recycles, starts, stops or removes it, and the sandbox tools
+ * cannot be pointed at it by name.
+ */
+interface BoundSandbox {
+  id: string;
+  name: string;
+  workspace: string;
+  runtime: SandboxTarget;
+  createdAt: number;
+  lastUsedAt: number;
+}
+/** How whoever runs commands in a bound workspace reports them, see `SandboxPool.activity`. */
+export interface SandboxActivity {
+  connection(status: 'connecting' | 'ready' | 'failed'): void;
+  started(id: string, command: string): void;
+  output(stream: 'stdout' | 'stderr', text: string): void;
+  finished(id: string, command: string, exitCode: number | null): void;
+  files(paths: string[]): void;
+}
 const isRecord = (value: any): value is SandboxRecord =>
   typeof value?.id === 'string' &&
   typeof value.name === 'string' &&
@@ -116,6 +138,8 @@ export interface SandboxPoolCoder {
   /** The stored connection; no request is made for it. */
   connection(): Pick<SandboxCoderState, 'connected' | 'origin' | 'username' | 'insecure'>;
   templates(): Promise<CoderTemplateView[]>;
+  /** The state of workspaces by name, `running` or anything else, for those that exist. */
+  states?(names: string[]): Promise<Map<string, string>>;
 }
 export interface SandboxPoolOptions {
   coder?: SandboxPoolCoder;
@@ -142,6 +166,9 @@ export class SandboxPool {
   private coderEntry?: ReturnType<SandboxPoolCoder['backend']>;
   private views = new Map<string, LocalSandboxView>();
   private records = new Map<string, SandboxRecord>();
+  private bound = new Map<string, BoundSandbox>();
+  /** The last reported state per bound workspace; kept apart from `containers`, whose names are Athena's own. */
+  private boundStates = new Map<string, string>();
   /**
    * The last reported state per container and per Coder workspace; refreshed before anything
    * is recycled. Only `running` is told apart from the rest.
@@ -252,6 +279,10 @@ export class SandboxPool {
         source.templates(),
       ]);
       this.replaceStates(true, found);
+      if (this.bound.size && source.states)
+        this.boundStates = await source.states(
+          [...this.bound.values()].map((item) => item.workspace),
+        );
       this.coder = { available: true, templates };
     } catch (error) {
       this.coder = {
@@ -368,13 +399,16 @@ export class SandboxPool {
   }
   /** Name and environment of what a conversation calls `key` (see `sandboxKey`). */
   describe(key: string) {
+    const bound = this.bound.get(key);
+    if (bound) return { name: bound.name, runtime: bound.runtime };
     const record = this.records.get(key);
     if (record?.origin === 'user') return { name: record.name, runtime: record.runtime };
     return isTarget(key) ? { name: sandboxNames[key], runtime: key } : undefined;
   }
   private update(target: SandboxTarget, update: LocalSandboxUpdate) {
     // The user's instances run under their own id; an agent's under its conversation's.
-    const instance = this.records.get(update.conversationId);
+    const bound = this.bound.get(update.conversationId);
+    const instance = this.records.get(update.conversationId) ?? bound;
     const key = instance ? instance.id : update.conversationId + ':' + target;
     const state: LocalSandboxView = this.views.get(key) ?? {
       conversationId: instance ? '' : update.conversationId,
@@ -395,7 +429,10 @@ export class SandboxPool {
     if (update.type === 'connection') {
       state.name = update.name;
       state.connection = update.status === 'idle' ? 'closed' : update.status;
-      if (update.status === 'ready') this.containers.set(update.name, 'running');
+      if (update.status === 'ready') {
+        if (bound) this.boundStates.set(bound.workspace, 'running');
+        else this.containers.set(update.name, 'running');
+      }
     } else if (update.type === 'preview')
       state.service = { status: update.status, url: update.url };
     else if (update.type === 'files')
@@ -428,6 +465,7 @@ export class SandboxPool {
       const record = this.records.get(key);
       if (record && event.type.startsWith('command.') && this.now() - record.lastUsedAt > 15_000)
         this.touch(record);
+      if (bound) bound.lastUsedAt = this.now();
     }
     this.views.set(key, state);
     this.onChange(structuredClone(state));
@@ -461,14 +499,82 @@ export class SandboxPool {
       ...recycleTimes({ ...record, running }, this.policy),
     };
   }
+  private presentBound(item: BoundSandbox): SandboxInstanceView {
+    const view = this.views.get(item.id);
+    const running = this.boundStates.get(item.workspace) === 'running';
+    return {
+      id: item.id,
+      name: item.name,
+      provider: 'coder',
+      runtime: item.runtime,
+      origin: 'user',
+      conversationId: this.callers.get(item.id),
+      createdAt: item.createdAt,
+      lastUsedAt: item.lastUsedAt,
+      keep: true,
+      external: true,
+      status: running ? 'running' : view?.connection === 'connecting' ? 'starting' : 'stopped',
+      busy: view?.connection === 'connecting' || (running && view?.command?.status === 'running'),
+    };
+  }
+  /**
+   * Makes known the workspaces Athena uses without owning. The whole set is given each time;
+   * one that is no longer in it leaves the list, and nothing happens to the workspace itself.
+   */
+  bind(items: Array<{ name: string; workspace: string; runtime: SandboxTarget }>) {
+    const next = new Map<string, BoundSandbox>();
+    for (const item of items) {
+      const id = `bound:${item.workspace}`;
+      next.set(id, {
+        // Not used yet since Athena started: 0, so the list does not claim a use that never was.
+        ...(this.bound.get(id) ?? { createdAt: this.now(), lastUsedAt: 0 }),
+        id,
+        ...item,
+      });
+    }
+    for (const id of this.bound.keys()) if (!next.has(id)) this.views.delete(id);
+    this.bound = next;
+    this.publish();
+  }
+  /** Whether a bound workspace was running the last time anything was heard of it. */
+  boundRunning(workspace: string) {
+    return this.boundStates.get(workspace) === 'running';
+  }
+  /**
+   * For whoever runs commands in a bound workspace: what they report shows in the conversation
+   * the way any sandbox's work does, and the workspace counts as in use by that conversation.
+   */
+  activity(workspace: string, conversationId: string): SandboxActivity | undefined {
+    const item = this.bound.get(`bound:${workspace}`);
+    if (!item) return undefined;
+    this.callers.set(item.id, conversationId);
+    const view = this.views.get(item.id);
+    if (view) view.conversationId = conversationId;
+    // The same updates a sandbox's own program sends, so one piece of code draws both.
+    const send = (update: Record<string, unknown>) =>
+      this.update(item.runtime, { conversationId: item.id, ...update } as unknown as LocalSandboxUpdate);
+    const state = (id: string, command: string, status: string, exitCode?: number) =>
+      send({ type: 'event', data: { type: 'command.state', command: { id, command, status, exitCode } } });
+    return {
+      connection: (status) => send({ type: 'connection', status, name: item.workspace }),
+      started: (id, command) => state(id, command, 'running'),
+      output: (stream, text) => send({ type: 'event', data: { type: 'command.output', stream, text } }),
+      finished: (id, command, exitCode) =>
+        state(id, command, exitCode === 0 ? 'succeeded' : 'failed', exitCode ?? undefined),
+      files: (paths) => send({ type: 'files', paths }),
+    };
+  }
   private snapshot(): SandboxInstancesState {
     return {
       docker: this.docker,
       coder: { ...this.coder, ...this.connection() },
       policy: this.policy,
-      instances: [...this.records.values()]
-        .sort((a, b) => b.createdAt - a.createdAt)
-        .map((record) => this.present(record)),
+      instances: [
+        ...[...this.bound.values()].map((item) => this.presentBound(item)),
+        ...[...this.records.values()]
+          .sort((a, b) => b.createdAt - a.createdAt)
+          .map((record) => this.present(record)),
+      ],
     };
   }
   private connection() {
@@ -518,6 +624,8 @@ export class SandboxPool {
   }
 
   private record(id: unknown) {
+    if (typeof id === 'string' && this.bound.has(id))
+      throw new Error('这是业务自己的沙箱，Athena 只使用它，不启动、停止或删除');
     const record = typeof id === 'string' ? this.records.get(id) : undefined;
     if (!record) throw new Error('找不到这个沙箱，它可能已被回收');
     return record;

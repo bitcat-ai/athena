@@ -99,3 +99,33 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+
+/* A fact that is a list: each line on its own, numbered, so a document reads as one. */
+.integration-facts dd ol {
+  margin: 0;
+  padding-left: 1.5em;
+  display: grid;
+  gap: 3px;
+}
+/* Where a card sits in the delivery flow: one row that never wraps, the current stage marked. */
+.integration-stages {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.integration-stages li {
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.integration-stages li[aria-current='step'] {
+  background: var(--foreground);
+  color: var(--surface);
+  font-weight: 600;
+}

@@ -53,6 +53,11 @@ export interface SandboxInstanceView {
   createdAt: number;
   lastUsedAt: number;
   keep: boolean;
+  /**
+   * A workspace the business keeps running and Athena only uses: it is shown and watched like
+   * any other, and never stopped, removed or counted by recycling.
+   */
+  external?: boolean;
   status: 'starting' | 'running' | 'stopped' | 'failed';
   /** A command or a start is in progress. */
   busy: boolean;

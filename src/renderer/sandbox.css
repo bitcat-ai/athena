@@ -23,8 +23,12 @@
     background: var(--surface);
   }
 }
-.sandbox-pip:focus-within {
+/* The window the agent is using comes forward; the one the person holds stays above it. */
+.sandbox-pip.is-front {
   z-index: 41;
+}
+.sandbox-pip:focus-within {
+  z-index: 42;
 }
 .sandbox-pip-bar {
   display: flex;

@@ -8,7 +8,7 @@ export const recordingAnalysisPrompt = [
   '只输出一个 JSON 对象，结构为 {"goal":"推测的目的","steps":[{"note":"业务步骤","stepIds":["原始步骤ID"]}],"parameters":[{"name":"参数名","example":"录制内的示例原文","stepIds":["原始步骤ID"]}],"questions":[{"question":"需要本人确认的问题","stepIds":["原始步骤ID"]}]}。',
   '每个步骤和问题都必须引用所属录制里确实出现的 ID。按顺序合并相邻输入、选择和滚动，保留影响结果的撤销、错误和改选。最多 12 个关键步骤，4 个问题。',
   '从 scope、target.name 或 value 引用可以替换的对象原文，如行内的客户编号。不能确定就返回空 parameters。只有两种合理解释会改变下一次的操作或验收时才提问，例如按客户或收件人变化的处理规则。没有歧义就返回空问题数组。',
-  '勾选状态以 checked 为准。feedback 仅说明网页当时显示了该消息，不能推出后台成功或与某次点击有因果关系。引用这类反馈时附上该反馈自身的步骤 ID。区分已观测的操作、页面或下载反馈与未知业务结果。点击不证明提交成功，下载完成不证明内容正确。确认记录只代表用户给出的规则，不能充当页面观察。不要代用户回答问题。',
+  '勾选状态以 checked 为准。feedback 仅说明网页当时显示了该消息，不能推出后台成功或与某次点击有因果关系。引用这类反馈时附上该反馈自身的步骤 ID。区分已观测的操作、页面或下载反馈与未知业务结果。点击不证明提交成功，下载完成不证明内容正确。response 是点击后片刻内浏览器看到的页面反应（requests 为发往服务器的请求数，changes 为页面内容变化数，navigated 为是否换了地址），全为零表示这次点击没有可见效果；preview 表示目标是画在页面上的预览元素，网站本身没有它。确认记录只代表用户给出的规则，不能充当页面观察。不要代用户回答问题。',
 ].join('\n');
 
 export function recordingContext(recording: Recording) {
@@ -35,6 +35,9 @@ export function recordingContext(recording: Recording) {
       status: step.outcome.status,
       origin: step.outcome.origin,
     },
+    // What the page did after the click, and whether the target is only a preview drawn on it.
+    response: step.response && { ...step.response },
+    preview: step.preview,
     value:
       step.target?.name === '[hidden]'
         ? undefined

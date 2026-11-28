@@ -38,6 +38,7 @@ import { EditTimeline } from './EditTimeline';
 import { StressReport } from './StressReport';
 import { PAGE_STRESSES, stressPrompt } from '../shared/page-stress';
 import type { EditTimeline as EditTimelineState } from '../shared/types';
+import { clickResponse } from '../shared/recording-response';
 import './sharing.css';
 
 interface Props {
@@ -1195,9 +1196,16 @@ export function BrowserPane({
                             }[step.outcome.status]
                           }
                         </span>
+                      ) : step.kind === 'click' && step.response ? (
+                        <span className="step-target">{clickResponse(step.response)}</span>
                       ) : step.kind === 'click' && recording.workflow ? (
                         <span className="step-target">未记录操作结果</span>
                       ) : null}
+                      {step.preview && (
+                        <span className="step-target">
+                          预览元素 · {step.preview === 'agent' ? 'Agent ' : '你'}画在页面上的，网站里还没有
+                        </span>
+                      )}
                       <span className="step-meta">
                         {Math.max(0, (step.timestamp - recording.startedAt) / 1000).toFixed(1)}s
                         {step.actor?.name
