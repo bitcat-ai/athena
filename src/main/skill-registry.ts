@@ -26,11 +26,14 @@ function fields(header: string): Record<string, unknown> {
   return values;
 }
 
-function metadata(header: string): { name: string; description: string } | undefined {
-  const { name, description } = fields(header);
+function metadata(header: string) {
+  const values = fields(header);
+  const { name, description } = values;
   if (typeof name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) return undefined;
   if (typeof description !== 'string' || !description.trim()) return undefined;
-  return { name, description: description.trim() };
+  return { name, description: description.trim(),
+    ...(String(values['disable-model-invocation']).toLowerCase() === 'true' ? { userInvocableOnly: true } : {}),
+  };
 }
 
 export function skillMetadata(contents: string) {

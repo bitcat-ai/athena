@@ -1,13 +1,13 @@
 import { TurnIcon } from './HoverIcons';
 import { Icon } from './ui';
 import {
+  AiBookIcon,
   ChartNoAxesCombinedIcon,
   CircleDotIcon,
   Cursor01Icon,
   Folder01Icon,
   InternetIcon,
   Image01Icon,
-  MagicWand01Icon,
   MonitorIcon,
   MoonIcon,
   Settings02Icon,
@@ -200,7 +200,7 @@ export function WebContextMenu({
               <kbd aria-hidden>@</kbd>
             </Dropdown.Item>
             <Dropdown.Item id="skills" textValue="选择任务 Skill">
-              <Icon icon={MagicWand01Icon} size={16} />
+              <Icon icon={AiBookIcon} size={16} />
               <Label>选择任务 Skill</Label>
               <kbd aria-hidden>$</kbd>
             </Dropdown.Item>

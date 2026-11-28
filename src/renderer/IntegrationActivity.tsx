@@ -1,5 +1,5 @@
 import {
-  BookOpen01Icon,
+  AiBookIcon,
   CodeIcon,
   Database01Icon,
   File01Icon,
@@ -13,7 +13,7 @@ import './integration-activity.css';
 
 /** How each kind of call is named and marked; what it did comes from the call itself. */
 const kinds = {
-  skill: { label: 'Skill', icon: BookOpen01Icon, running: '正在读取', done: '已读取' },
+  skill: { label: 'Skill', icon: AiBookIcon, running: '正在读取', done: '已读取' },
   mcp: { label: 'MCP', icon: PlugSocketIcon, running: '正在调用', done: '已返回' },
   knowledge: { label: '知识库', icon: Database01Icon, running: '正在查阅', done: '已返回' },
   code: { label: '代码仓库', icon: CodeIcon, running: '正在执行', done: '已完成' },

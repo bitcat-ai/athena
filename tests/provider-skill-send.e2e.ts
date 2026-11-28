@@ -159,11 +159,26 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   await expect(composer.locator('.composer-skill-reference')).toHaveText('/review');
   await expect(option).toHaveCount(0);
   assert.equal((await prompts()).length, 0, 'choosing a Skill must not send the task');
-  await composer.fill('/review');
+  await composer.fill('$review');
   await expect(option).toBeVisible();
   await composer.press('Enter');
-  await expect(composer.locator('.composer-skill-reference')).toHaveText('/review');
+  const chip = composer.locator('.composer-skill-reference');
+  await expect(chip).toHaveText('$review');
+  await composer.fill('');
+  await page.locator('.sidebar-settings').click();
+  await page.getByRole('tab', { name: 'Skills', exact: true }).click();
+  await page.getByLabel('搜索 Skills').fill('review');
+  const piReview = page
+    .getByRole('list', { name: 'Skills 列表' })
+    .getByRole('listitem')
+    .filter({ has: page.getByText('Pi', { exact: true }) })
+    .filter({ has: page.getByText('review', { exact: true }) });
+  await piReview.getByRole('button', { name: '用于任务' }).click();
+  await expect(chip).toHaveText('$review');
+  await expect(chip.locator('svg')).toBeVisible();
+  await expect(composer).toBeFocused();
   await page.keyboard.insertText('Inspect changes');
+  await expect(composer).toHaveText(/\$review[\u200b\s]+Inspect changes/);
   await composer.press('Enter');
   await expect.poll(async () => (await prompts()).length).toBe(1);
   await expect.poll(async () => (await conversation()).messages.at(-1)?.status).toBe('done');
@@ -173,7 +188,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
     '/skill:review\n\nInspect changes',
   );
   const completed = await conversation();
-  await expect(page.locator('.user-message-text').first()).toHaveText('/review Inspect changes');
+  await expect(page.locator('.user-message-text').first()).toHaveText('$review Inspect changes');
   assert.equal(completed.messages[0].text, 'Inspect changes');
   assert.equal(completed.skillUsage?.[0].provider?.id, 'pi');
   assert.equal(completed.skillUsage?.[0].injectionStatus, 'degraded');

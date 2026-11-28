@@ -1,3 +1,4 @@
+import type { SkillAccess } from './skills';
 import type { AgentId } from './types';
 
 export const integrationTargets = {
@@ -30,6 +31,7 @@ export interface NativeBinding {
   location: string;
   status: SyncStatus;
   reason?: string;
+  reported?: boolean;
 }
 export interface ManagedIntegration {
   id: string;
@@ -39,6 +41,8 @@ export interface ManagedIntegration {
   revision: string;
   description: string;
   origin: string;
+  skillAccess?: SkillAccess;
+  userInvocableOnly?: boolean;
   nativeRequirement?: string;
   bindings: NativeBinding[];
 }

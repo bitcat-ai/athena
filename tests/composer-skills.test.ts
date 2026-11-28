@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   buildSkillSubmission,
   referencedSkills,
+  skillReference,
+  slashAllSkills,
   slashSkillOptions,
   type ComposerToken,
 } from '../src/renderer/composer-skills';
@@ -37,6 +39,35 @@ const element = {
   text: '[ele1]',
   value: { token: '[ele1]', ref: 'e1', tag: 'button', name: '提交' } as ComposerToken,
 };
+
+test('a dollar reference looks the same for same-name Skills and retains the chosen source', () => {
+  const available = [local('agent-reach')];
+  const native = [owned('agent-reach', { providerPath: '/opt/codex/agent-reach/SKILL.md' })];
+  const catalog = discovery();
+  const options = slashAllSkills(available, native, catalog, 'agent-');
+  assert.deepEqual(
+    options.map((option) => option.source),
+    ['provider', 'local'],
+  );
+  for (const option of options) {
+    const token = skillReference(option);
+    assert.equal(token.text, '$agent-reach');
+    const result = buildSkillSubmission({
+      segments: [token],
+      picked: [],
+      localSkills: available,
+      providerSkills: native,
+      discovery: catalog,
+    });
+    assert.ok(!('error' in result));
+    assert.deepEqual(result.selectedSkills, ['agent-reach']);
+    assert.deepEqual(
+      result.selectedSkillMetadata.map((skill) => skill.providerPath),
+      option.source === 'provider' ? [native[0].providerPath] : [],
+    );
+  }
+  assert.equal(slashAllSkills(available, native, catalog, 'local:agent-')[0]?.source, 'local');
+});
 
 test('a Skill picked from the workspace is sent without provider metadata', () => {
   assert.deepEqual(

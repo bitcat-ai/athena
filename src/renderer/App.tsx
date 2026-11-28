@@ -30,6 +30,7 @@ import { motion } from 'motion/react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+  AiBookIcon,
   Archive01Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -48,7 +49,6 @@ import {
   Loading02Icon,
   MessageSquareIcon,
   Mic01Icon,
-  MagicWand01Icon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   PanelRightOpenIcon,
@@ -130,6 +130,7 @@ import {
   buildSkillSubmission,
   isSkillToken,
   referencedSkills,
+  skillReference,
   slashAllSkills,
   type ComposerToken,
 } from './composer-skills';
@@ -179,7 +180,7 @@ const commandIcons = {
   new: PlusIcon,
   model: CommandIcon,
   agent: TerminalIcon,
-  skills: MagicWand01Icon,
+  skills: AiBookIcon,
   mcp: Link02Icon,
   settings: Settings02Icon,
   usage: ChartNoAxesCombinedIcon,
@@ -539,10 +540,11 @@ export default function App() {
   const skillMenuVisible = skillMenuOpen && (skillOptions.length > 0 || commandOptions.length > 0);
   const skillUnavailable = (name: string) =>
     chosenSkills.has(name) || chosenSkills.size >= MAX_SKILLS;
-  const insertSkill = (skill: (typeof skillOptions)[number]) =>
-    tokens.insertToken(`${tokens.trigger === '$' ? '$' : '/'}${skill.tokenName}`, {
-      value: { skill: skill.name, source: skill.source === 'provider' ? 'provider' : 'local' },
-    });
+  const skillTrigger = tokens.trigger === '/' ? '/' : '$';
+  const insertSkill = (skill: (typeof skillOptions)[number]) => {
+    const reference = skillReference(skill, skillTrigger);
+    tokens.insertToken(reference.text, { value: reference.value });
+  };
   const focusComposer = () => tokens.inputRef.current?.focus();
   const setDraft = (text: string) => storeField(fieldFromText(text));
   const clearDraft = () =>
@@ -1442,7 +1444,6 @@ export default function App() {
       return;
     }
     setInspectorOpen(false);
-    // Skills picked in the toolbar belong to the workspace and inline references to the CLI.
     const submission = buildSkillSubmission({
       segments: field.segments,
       picked: [],
@@ -1739,23 +1740,18 @@ export default function App() {
     );
     if (!item) return;
     const at = field.caretPosition;
-    storeField(
-      field.replaceRangeWithSegments(
-        at,
-        at,
-        [
-          {
-            type: 'token',
-            text: `${currentAgentId === 'codex' ? '$' : '/'}${item.tokenName}`,
-            value: { skill: name, source },
-          },
-          { type: 'text', text: ' ' },
-        ],
-        true,
-      ),
+    const next = field.replaceRangeWithSegments(
+      at,
+      at,
+      [skillReference(item), { type: 'text', text: ' ' }],
+      false,
     );
     setSettingsTab(null);
-    requestAnimationFrame(focusComposer);
+    requestAnimationFrame(() => {
+      if (viewedConversation.current.draftKey !== draftKey) return;
+      focusComposer();
+      storeField(next);
+    });
   };
   const refreshSkills = async () => {
     const view = viewedConversation.current;
@@ -1914,7 +1910,7 @@ export default function App() {
             语音
           </Tabs.Tab>
           <Tabs.Tab id="skills">
-            <Icon icon={MagicWand01Icon} size={15} />
+            <Icon icon={AiBookIcon} size={15} />
             Skills
           </Tabs.Tab>
           <Tabs.Tab id="mcp">
@@ -3290,7 +3286,16 @@ export default function App() {
                                   if (isSkillToken(value))
                                     return (
                                       <PromptInput.Token className="composer-skill-reference">
-                                        {segment.text}
+                                        <Icon icon={AiBookIcon} size={14} />
+                                        <span
+                                          title={
+                                            value.source === 'local'
+                                              ? '本机 Skill'
+                                              : `${currentAgent?.name ?? currentAgentId} Skill`
+                                          }
+                                        >
+                                          {segment.text}
+                                        </span>
                                       </PromptInput.Token>
                                     );
                                   return (
@@ -3382,11 +3387,10 @@ export default function App() {
                                         isDisabled={skillUnavailable(skill.name)}
                                         onAction={() => insertSkill(skill)}
                                       >
-                                        <Icon icon={MagicWand01Icon} size={16} />
+                                        <Icon icon={AiBookIcon} size={16} />
                                         <div className="skill-option-copy">
                                           <Label>
-                                            {tokens.trigger === '$' ? '$' : '/'}
-                                            {skill.tokenName}
+                                            {skillReference(skill, skillTrigger).text}
                                             <span className="integration-source">
                                               {skill.source === 'provider'
                                                 ? 'CLI Skill'

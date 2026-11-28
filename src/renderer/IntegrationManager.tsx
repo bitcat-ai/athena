@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Input, Modal } from '@heroui/react';
 import {
   Add01Icon,
+  AiBookIcon,
   ArrowRight01Icon,
-  BookOpen01Icon,
   Link02Icon,
   RefreshCwIcon,
   Search01Icon,
@@ -17,6 +17,7 @@ import {
   errorText,
   McpEditor,
   SkillEditor,
+  SkillFiles,
   scopeOptions,
   SyncForm,
 } from './IntegrationForms';
@@ -27,10 +28,17 @@ import {
   type IntegrationScope,
   type ManagedIntegration,
   type NativeBinding,
+  type SyncDirection,
   type NativeIntegration,
 } from '../shared/integration-library';
 import type { LocalMcpServer, LocalMcpState } from '../shared/local-mcp';
-import type { ProviderSkill } from '../shared/skills';
+import type {
+  ProviderSkill,
+  ProviderSkillDiscovery,
+  WorkspaceSkill,
+  SkillAccess,
+} from '../shared/skills';
+import { skillSources, skillServiceRows, type IntegrationRow } from './skill-service-rows';
 import type { AgentId } from '../shared/types';
 import './integration-manager.css';
 
@@ -41,6 +49,7 @@ type Sheet =
       page: 'detail' | 'edit' | 'sync' | 'delete';
       item: ManagedIntegration;
       binding?: NativeBinding;
+      direction?: SyncDirection;
     };
 const statusText = {
   discovered: '未连接',
@@ -59,6 +68,7 @@ export function IntegrationManager({
   kind,
   busy,
   onSkillsChanged,
+  skillTasks,
   provider = [],
   conversationId,
 }: {
@@ -66,6 +76,12 @@ export function IntegrationManager({
   busy: boolean;
   onSkillsChanged?: () => Promise<void>;
   provider?: ProviderSkill[];
+  skillTasks?: {
+    local: WorkspaceSkill[];
+    selected: Set<string>;
+    onUse: (name: string, source: 'local' | 'provider') => void;
+    discovery?: ProviderSkillDiscovery;
+  };
   conversationId?: string;
 }) {
   const mcp = kind === 'mcp';
@@ -86,6 +102,7 @@ export function IntegrationManager({
     [sourceCli, setSourceCli] = useState('all');
   const [importName, setImportName] = useState('');
   const generation = useRef(0);
+  const [rowLimit, setRowLimit] = useState(60);
   const reload = useCallback(
     async (refresh = false) => {
       const version = ++generation.current;
@@ -99,6 +116,7 @@ export function IntegrationManager({
         if (generation.current !== version) return;
         setLibrary(inv);
         setGateway(connections);
+        return inv;
       } catch (e) {
         if (generation.current === version) setError(errorText(e));
       } finally {
@@ -141,6 +159,17 @@ export function IntegrationManager({
     setError('');
     try {
       const result = await fn();
+      if (finish && result && typeof result === 'object' && 'compare' in result && 'id' in result) {
+        const inv = await reload();
+        const item = inv?.items.find((i) => i.id === result.id);
+        const source = result.compare as Pick<NativeBinding, 'cli' | 'scope' | 'location'>;
+        const binding = item?.bindings.find(
+          (b) => b.cli === source.cli && b.scope === source.scope && b.location === source.location,
+        );
+        if (!item || !binding) throw new Error('来源已变化，请刷新后重试');
+        open({ page: 'sync', item, binding, direction: 'pull' });
+        return;
+      }
       if (finish && result !== null) await done();
     } catch (e) {
       setError(errorText(e));
@@ -175,61 +204,57 @@ export function IntegrationManager({
       </>
     );
   }
-  const ids = new Set(library.items.map((i) => i.id));
-  const rows: {
-    id: string;
-    name: string;
-    source: string;
-    detail: string;
-    item?: ManagedIntegration;
-    server?: LocalMcpServer;
-  }[] = [
-    ...library.items.map((item) => ({
-      id: item.id,
-      name: item.name,
-      source: 'Athena',
-      detail: item.description,
-      item,
-      server: gateway?.servers.find((s) => s.id === item.id),
-    })),
-    ...(gateway?.servers ?? [])
-      .filter((s) => !ids.has(s.id))
-      .map((server) => ({
-        id: server.id,
-        name: server.name,
-        source: server.source,
-        detail: server.transport === 'http' ? 'HTTP' : 'stdio',
-        server,
-      })),
-  ];
-  const needle = query.trim().toLowerCase();
-  const filtered = rows.filter(
-    (r) =>
-      (filter === 'all' || (filter === 'mine' ? Boolean(r.item) : r.server?.enabled)) &&
-      (r.name + ' ' + r.source + ' ' + r.detail).toLowerCase().includes(needle),
-  );
   const selected =
     sheet && 'item' in sheet
       ? (library.items.find((i) => i.id === sheet.item.id) ?? sheet.item)
       : undefined;
-  const reported: NativeIntegration[] = mcp
-    ? []
-    : provider
-        .filter((s) => !library.sources.some((n) => s.providerPath === n.location + '/SKILL.md'))
-        .map((s) => ({
-          id: 'provider:' + s.provider.id + ':' + s.name,
-          cli: s.provider.id as AgentId,
-          scope: 'project',
-          kind: 'skill',
-          name: s.name,
-          location: s.providerPath ?? '由 CLI 管理',
-          problem: s.providerPath?.endsWith('/SKILL.md')
-            ? undefined
-            : '此原生命令没有可导入的 Skill 包',
-          providerReported: true,
-          hash: s.contentHash,
-        }));
-  const sources = [...library.sources, ...reported].filter(
+  const nativeSkills = mcp ? library.sources : skillSources(library.sources, provider);
+  const ids = new Set(library.items.map((i) => i.id));
+  const rows: IntegrationRow[] = !mcp
+    ? skillServiceRows(library.items, nativeSkills, skillTasks?.local ?? [], provider)
+    : [
+        ...library.items.map((item) => ({
+          id: item.id,
+          name: item.name,
+          source: 'Athena',
+          detail: item.description,
+          item,
+          server: gateway?.servers.find((s) => s.id === item.id),
+        })),
+        ...(gateway?.servers ?? [])
+          .filter((s) => !ids.has(s.id))
+          .map((server) => ({
+            id: server.id,
+            name: server.name,
+            source: server.source,
+            detail: server.transport === 'http' ? 'HTTP' : 'stdio',
+            server,
+          })),
+      ];
+  const needle = query.trim().toLowerCase();
+  const filtered = rows.filter(
+    (r) =>
+      (filter === 'all' ||
+        (filter === 'mine'
+          ? Boolean(r.item)
+          : mcp
+            ? r.server?.enabled
+            : r.item?.skillAccess === 'enabled')) &&
+      (r.name + ' ' + r.source + ' ' + r.detail).toLowerCase().includes(needle),
+  );
+  function access(item: ManagedIntegration, value: SkillAccess) {
+    return perform(async () => {
+      await window.workbench.invoke('integrations:skill-access', {
+        id: item.id,
+        revision: item.revision,
+        previous: item.skillAccess ?? 'manual',
+        access: value,
+      });
+      await reload();
+      await onSkillsChanged?.();
+    }, false);
+  }
+  const sources = nativeSkills.filter(
     (s) =>
       (sourceCli === 'all' || s.cli === sourceCli) &&
       (s.name + ' ' + s.location).toLowerCase().includes(sourceQuery.toLowerCase()),
@@ -238,14 +263,19 @@ export function IntegrationManager({
     <div className="integration-manager">
       <header className="library-header">
         <div>
-          <h3>{mcp ? 'MCP 服务' : 'Skill 资料库'}</h3>
+          <h3>{mcp ? 'MCP 服务' : 'Skill 服务'}</h3>
         </div>
         <div className="library-actions">
           <ActionButton
-            aria-label={mcp ? '刷新 MCP 服务' : '刷新 Skill 资料库'}
+            aria-label={mcp ? '刷新 MCP 服务' : '刷新 Skills'}
             isIconOnly
             isDisabled={locked || loading}
-            onPress={() => void reload(true)}
+            onPress={() =>
+              void Promise.all([
+                reload(true),
+                ...(!mcp && onSkillsChanged ? [onSkillsChanged()] : []),
+              ]).catch((e) => setError(errorText(e)))
+            }
           >
             <Icon icon={RefreshCwIcon} size={16} />
           </ActionButton>
@@ -270,30 +300,52 @@ export function IntegrationManager({
         <div className="library-search">
           <Icon icon={Search01Icon} size={16} />
           <Input
-            aria-label={mcp ? '搜索 MCP 服务' : '搜索 Skill 资料库'}
+            aria-label={mcp ? '搜索 MCP 服务' : '搜索 Skills'}
             placeholder="搜索名称或来源"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setRowLimit(60);
+              setQuery(e.target.value);
+            }}
           />
         </div>
-        {mcp && (
-          <div className="library-filters" role="group" aria-label="筛选服务">
+        {
+          <div
+            className="library-filters"
+            role="group"
+            aria-label={mcp ? '筛选服务' : '筛选 Skill'}
+          >
             {[
               ['all', '全部'],
               ['mine', '资料库'],
               ['enabled', '已启用'],
             ].map(([v, label]) => (
-              <ActionButton key={v} aria-pressed={filter === v} onPress={() => setFilter(v)}>
+              <ActionButton
+                key={v}
+                aria-pressed={filter === v}
+                onPress={() => {
+                  setRowLimit(60);
+                  setFilter(v);
+                }}
+              >
                 {label}
               </ActionButton>
             ))}
           </div>
-        )}
+        }
       </div>
       <p className="library-count" role="status">
         {loading ? '正在读取配置…' : filtered.length + (mcp ? ' 个服务' : ' 个 Skill')}
       </p>
       {busy && <p className="integration-notice">当前任务结束后可以更改配置。</p>}
+      {!mcp &&
+        filter === 'all' &&
+        skillTasks?.discovery &&
+        !['ready', 'empty'].includes(skillTasks.discovery.status) && (
+          <p role="status" className="integration-notice">
+            {skillTasks.discovery.provider.name} 的原生 Skill 目录暂不可用。
+          </p>
+        )}
       {!sheet && error && (
         <p role="alert" className="inline-error">
           {error}
@@ -301,10 +353,12 @@ export function IntegrationManager({
       )}
       {!loading && !filtered.length && (
         <div className="library-empty">
-          <Icon icon={mcp ? Link02Icon : BookOpen01Icon} size={25} />
+          <Icon icon={mcp ? Link02Icon : AiBookIcon} size={25} />
           <strong>
             {query
-              ? '没有匹配的结果'
+              ? mcp
+                ? '没有匹配的服务'
+                : '没有匹配的 Skill'
               : filter === 'enabled'
                 ? '暂无启用的服务'
                 : mcp
@@ -315,13 +369,15 @@ export function IntegrationManager({
             {query
               ? '试试其他名称或来源。'
               : filter === 'enabled'
-                ? '从全部服务中选择要连接的工具。'
+                ? mcp
+                  ? '从全部服务中选择要连接的工具。'
+                  : '在资料库中启用需要的 Skill。'
                 : '可以直接添加，也可以从已有 CLI 配置导入。'}
           </span>
         </div>
       )}
-      <ul className="library-list" aria-label={mcp ? 'MCP 服务列表' : 'Skill 资料库列表'}>
-        {filtered.map((r) => {
+      <ul className="library-list" aria-label={mcp ? 'MCP 服务列表' : 'Skills 列表'}>
+        {(mcp ? filtered : filtered.slice(0, rowLimit)).map((r) => {
           const agent = sourceAgent(r.source);
           const server = r.server;
           return (
@@ -336,7 +392,7 @@ export function IntegrationManager({
                         ? server?.transport === 'stdio'
                           ? TerminalIcon
                           : Link02Icon
-                        : BookOpen01Icon
+                        : AiBookIcon
                     }
                     size={20}
                   />
@@ -344,10 +400,27 @@ export function IntegrationManager({
               </div>
               <div className="library-row-main">
                 <strong>{r.name}</strong>
+                {!mcp && (r.item || r.task) && r.detail && (
+                  <p className="library-skill-description">{r.detail}</p>
+                )}
                 <div className="library-meta">
                   <span>{r.source}</span>
-                  <span>{r.detail}</span>
+                  {(mcp || (!r.item && !r.task)) && <span>{r.detail}</span>}
                   {r.item && <span>{r.item.scope === 'project' ? '当前项目' : '本机用户'}</span>}
+                  {!mcp && r.item && (
+                    <span
+                      className={
+                        'library-state ' + (r.item.skillAccess === 'enabled' ? 'connected' : '')
+                      }
+                    >
+                      <i />
+                      {r.item.skillAccess === 'enabled'
+                        ? '服务已启用'
+                        : r.item.skillAccess === 'disabled'
+                          ? '已停用'
+                          : '仅手动选择'}
+                    </span>
+                  )}
                   {server && (
                     <span className={'library-state ' + server.status}>
                       <i />
@@ -356,6 +429,13 @@ export function IntegrationManager({
                     </span>
                   )}
                 </div>
+                {!mcp && r.issue && <small>{r.issue}</small>}
+                {!mcp && r.location && (
+                  <details className="library-source">
+                    <summary>来源位置</summary>
+                    <code>{r.location}</code>
+                  </details>
+                )}
                 {server?.message && <p className="inline-error">{server.message}</p>}
                 {server?.enabled && server.status === 'discovered' && <small>下次使用时连接</small>}
                 {!r.item && server && (
@@ -367,6 +447,55 @@ export function IntegrationManager({
               </div>
               <div className="library-actions">
                 {server && connectionButton(server)}
+                {!mcp && r.task && (
+                  <ActionButton
+                    variant="secondary"
+                    isDisabled={Boolean(
+                      !r.task.available ||
+                      skillTasks?.selected.has(r.task.name) ||
+                      (skillTasks?.selected.size ?? 0) >= 3,
+                    )}
+                    onPress={() => skillTasks?.onUse(r.task!.name, r.task!.source)}
+                  >
+                    {skillTasks?.selected.has(r.task.name) ? '已选择' : '用于任务'}
+                  </ActionButton>
+                )}
+                {!mcp && r.item && (
+                  <ActionButton
+                    variant="secondary"
+                    isDisabled={
+                      locked ||
+                      loading ||
+                      (r.item.userInvocableOnly && r.item.skillAccess !== 'enabled')
+                    }
+                    onPress={() =>
+                      void access(
+                        r.item!,
+                        r.item!.skillAccess === 'enabled' ? 'disabled' : 'enabled',
+                      )
+                    }
+                  >
+                    {r.item.skillAccess === 'enabled' ? '停用服务' : '启用服务'}
+                  </ActionButton>
+                )}
+                {!mcp && r.native && !r.item && !r.bound && !r.native.problem && (
+                  <ActionButton
+                    isDisabled={locked || loading}
+                    onPress={() => open({ page: 'import', source: r.native })}
+                  >
+                    导入
+                  </ActionButton>
+                )}
+                {r.bound && (
+                  <ActionButton
+                    isDisabled={locked || loading}
+                    onPress={() =>
+                      open({ page: 'sync', item: r.bound!.item, binding: r.bound!.binding })
+                    }
+                  >
+                    查看差异
+                  </ActionButton>
+                )}
                 {r.item && (
                   <ActionButton
                     aria-label={'管理 ' + r.name}
@@ -382,6 +511,11 @@ export function IntegrationManager({
           );
         })}
       </ul>
+      {!mcp && filtered.length > rowLimit && (
+        <ActionButton variant="secondary" onPress={() => setRowLimit((n) => n + 60)}>
+          显示更多 Skill（剩余 {filtered.length - rowLimit}）
+        </ActionButton>
+      )}
       {(library.diagnostics.length > 0 || Boolean(gateway?.diagnostics.length)) && (
         <details className="integration-notice">
           <summary>部分来源未能读取</summary>
@@ -515,6 +649,36 @@ export function IntegrationManager({
                     {selected.nativeRequirement && (
                       <p>原生配置依赖 · {selected.nativeRequirement}</p>
                     )}
+                    {!mcp && (
+                      <div className="library-field">
+                        <span>在 Athena 中使用</span>
+                        <ChoiceSelect
+                          label="Skill 使用方式"
+                          value={selected.skillAccess ?? 'manual'}
+                          isDisabled={locked}
+                          options={[
+                            { value: 'manual', label: '仅手动选择' },
+                            {
+                              value: 'enabled',
+                              label: '启用服务',
+                              disabled: selected.userInvocableOnly,
+                            },
+                            { value: 'disabled', label: '停用' },
+                          ]}
+                          onChange={(v) => void access(selected, v as SkillAccess)}
+                        />
+                        <small>
+                          {selected.userInvocableOnly
+                            ? '该 Skill 声明只能由用户手动选择。'
+                            : selected.skillAccess === 'enabled'
+                              ? 'Agent 可按需读取入口和包内资源。'
+                              : selected.skillAccess === 'disabled'
+                                ? '已停用。原生 CLI 中已同步的包仍独立可用。'
+                                : '选入任务后，Agent 可读取这个 Skill。'}
+                        </small>
+                      </div>
+                    )}
+                    {!mcp && <SkillFiles key={selected.id + selected.revision} id={selected.id} />}
                     <BindingList
                       item={selected}
                       disabled={locked}
@@ -523,7 +687,13 @@ export function IntegrationManager({
                   </div>
                 )}
                 {sheet.page === 'sync' && (
-                  <SyncForm item={sheet.item} binding={sheet.binding} busy={locked} onDone={done} />
+                  <SyncForm
+                    item={sheet.item}
+                    binding={sheet.binding}
+                    initialDirection={sheet.direction}
+                    busy={locked}
+                    onDone={done}
+                  />
                 )}
                 {sheet.page === 'delete' && selected && (
                   <div className="library-form">

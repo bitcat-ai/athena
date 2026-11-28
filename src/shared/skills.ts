@@ -1,3 +1,4 @@
+export type SkillAccess = 'manual' | 'enabled' | 'disabled';
 export type SkillAvailability = 'usable' | 'unavailable';
 export type SkillSource = 'workspace' | 'global' | 'provider' | 'athena';
 
@@ -36,7 +37,8 @@ export type SkillDiagnosticCode =
   | 'unsafe-path'
   | 'oversized-entry'
   | 'unreadable-entry'
-  | 'capability-degraded';
+  | 'capability-degraded'
+  | 'disabled';
 
 export interface SkillDiagnostic {
   code: SkillDiagnosticCode;
@@ -55,6 +57,9 @@ export interface SkillUsage {
 }
 
 export interface WorkspaceSkill {
+  libraryId?: string;
+  access?: SkillAccess;
+  userInvocableOnly?: boolean;
   libraryScope?: 'project' | 'user';
   name: string;
   description?: string;

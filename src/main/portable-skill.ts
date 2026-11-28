@@ -19,20 +19,30 @@ import { skillMetadata } from './skill-registry';
 import { valueHash } from './native-integrations';
 
 export interface SkillPackage {
+  userInvocableOnly?: boolean;
   directory: string;
   name: string;
   description: string;
   revision: string;
   files: Record<string, string>;
+  hasGitMetadata: boolean;
 }
-export async function inspectPackage(directory: string): Promise<SkillPackage> {
+export async function inspectPackage(
+  directory: string,
+  signal?: AbortSignal,
+): Promise<SkillPackage> {
   const root = await realpath(directory);
   const files: Record<string, string> = Object.create(null);
+  let hasGitMetadata = false;
   let count = 0,
     bytes = 0;
   async function visit(dir: string) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (entry.name === '.git') continue;
+      signal?.throwIfAborted();
+      if (entry.name === '.git') {
+        hasGitMetadata = true;
+        continue;
+      }
       const full = path.join(dir, entry.name),
         key = path.relative(root, full);
       if (++count > 8192) throw new Error('Skill 包含过多文件');
@@ -56,7 +66,7 @@ export async function inspectPackage(directory: string): Promise<SkillPackage> {
           (info.mode & 0o111) +
           ':' +
           createHash('sha256')
-            .update(await readFile(full))
+            .update(await readFile(full, { signal }))
             .digest('hex');
       } else throw new Error('Skill 包含无法同步的特殊文件');
     }
@@ -67,7 +77,26 @@ export async function inspectPackage(directory: string): Promise<SkillPackage> {
   if ((await lstat(await realpath(entry))).size > 1024 * 1024) throw new Error('Skill 入口过大');
   const metadata = skillMetadata(await readFile(entry, 'utf8'));
   if (!metadata) throw new Error('SKILL.md 需要有效的 name 和 description');
-  return { directory: root, ...metadata, revision: valueHash(files), files };
+  return { directory: root, ...metadata, revision: valueHash(files), hasGitMetadata, files };
+}
+export async function skillResourcePage(
+  directory: string,
+  offset: unknown = 0,
+  signal?: AbortSignal,
+) {
+  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
+    throw new Error('资源位置无效');
+  const pkg = await inspectPackage(directory, signal);
+  const paths = Object.keys(pkg.files)
+    .filter((p) => pkg.files[p] !== 'dir')
+    .sort();
+  return {
+    entry: 'SKILL.md',
+    revision: pkg.revision,
+    files: paths.slice(offset, offset + 100),
+    total: paths.length,
+    ...(offset + 100 < paths.length ? { nextOffset: offset + 100 } : {}),
+  };
 }
 export async function existingPackage(dir: string): Promise<SkillPackage | undefined> {
   try {
@@ -128,6 +157,8 @@ export async function recoverPackageSwap(journal: string) {
     throw new Error('Skill 恢复记录无效');
   const saved = await existingPackage(swap.backup),
     current = await existingPackage(swap.target);
+  if (saved?.hasGitMetadata && current)
+    throw new Error('恢复副本包含 Git 元数据，原包保存在 ' + swap.backup);
   if (saved && saved.revision !== swap.before)
     throw new Error('原生备份已变化，请检查 ' + swap.backup);
   if (saved && !current && swap.after !== null) await rename(swap.backup, swap.target);
@@ -148,6 +179,8 @@ export async function replacePackage(
   const backup = path.join(parent, '.athena-rollback-' + randomUUID());
   try {
     const current = await existingPackage(target);
+    if (current?.hasGitMetadata)
+      throw new Error('此包包含 Git 元数据。请从原包回读，或同步到独立的 CLI 安装目录');
     if ((current?.revision ?? null) !== before)
       throw new Error('目标 Skill 已变化，请刷新后重新确认');
     await writeFile(

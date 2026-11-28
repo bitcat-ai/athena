@@ -64,36 +64,40 @@ export function BindingList({
     <section className="library-bindings">
       <h4>已同步的 CLI</h4>
       {item.bindings.length ? (
-        item.bindings.map((b) => (
-          <div key={b.cli + b.scope + b.location} className="library-binding">
-            <AgentIcon agent={b.cli} />
-            <div>
-              <strong>{integrationTargets[b.cli]}</strong>
-              <small>
-                {b.scope === 'project' ? '当前项目' : '本机用户'} · {states[b.status]}
-              </small>
-              {b.reason && <small>{b.reason}</small>}
-              {item.kind === 'mcp' && (
+        item.bindings.map((b) => {
+          const key = b.cli + ' ' + b.location;
+          const checking = pending === key;
+          return (
+            <div key={b.cli + b.scope + b.location} className="library-binding">
+              <AgentIcon agent={b.cli} />
+              <div>
+                <strong>{integrationTargets[b.cli]}</strong>
+                <small>
+                  {b.scope === 'project' ? '当前项目' : '本机用户'} · {states[b.status]}
+                </small>
+                {b.reported && <code>{b.location}</code>}
+                {b.reported && <small>CLI 报告的来源目录</small>}
+                {b.reason && <small>{b.reason}</small>}
                 <small role="status">
                   {b.status !== 'synced'
                     ? '请先核对原生配置差异'
-                    : (results[b.cli + ' ' + b.location] ?? '原生连接尚未验证')}
+                    : (results[key] ??
+                      (item.kind === 'mcp' ? '原生连接尚未验证' : '安装包尚未核验'))}
                 </small>
-              )}
-            </div>
-            {item.kind === 'mcp' && (
+              </div>
               <ActionButton
-                isDisabled={disabled || Boolean(pending) || b.status !== 'synced'}
+                isPending={checking}
+                isDisabled={disabled || b.status !== 'synced' || (Boolean(pending) && !checking)}
                 onPress={() => void check(b)}
               >
-                {pending === b.cli + ' ' + b.location ? '验证中…' : '验证连接'}
+                {checking ? '验证中…' : item.kind === 'mcp' ? '验证连接' : '核验安装包'}
               </ActionButton>
-            )}
-            <ActionButton variant="secondary" isDisabled={disabled} onPress={() => open(b)}>
-              查看差异
-            </ActionButton>
-          </div>
-        ))
+              <ActionButton variant="secondary" isDisabled={disabled} onPress={() => open(b)}>
+                查看差异
+              </ActionButton>
+            </div>
+          );
+        })
       ) : (
         <p className="library-muted">尚未同步到原生 CLI。</p>
       )}
@@ -340,13 +344,19 @@ export function McpEditor({ item, busy, onDone }: { item?: ManagedIntegration } 
 export function SyncForm({
   item,
   binding,
+  initialDirection,
   busy,
   onDone,
-}: { item: ManagedIntegration; binding?: NativeBinding } & FormProps) {
+}: {
+  item: ManagedIntegration;
+  binding?: NativeBinding;
+  initialDirection?: SyncDirection;
+} & FormProps) {
   const [cli, setCli] = useState<AgentId>(binding?.cli ?? 'codex'),
     [scope, setScope] = useState<IntegrationScope>(binding?.scope ?? item.scope);
   const [direction, setDirection] = useState<SyncDirection>(
-    binding?.status === 'native-changed' ? 'pull' : 'push',
+    initialDirection ??
+      (binding?.reported || binding?.status === 'native-changed' ? 'pull' : 'push'),
   );
   const [preview, setPreview] = useState<SyncPreview>(),
     [error, setError] = useState(''),
@@ -379,13 +389,13 @@ export function SyncForm({
       current = false;
     };
   }, [item.id, cli, scope, direction, binding, retry]);
-  const linked = item.bindings.some((b) => b.cli === cli && b.scope === scope);
+  const linked = item.bindings.some((b) => !b.reported && b.cli === cli && b.scope === scope);
   async function apply() {
     if (!preview || saving) return;
     setSaving(true);
     try {
-      await window.workbench.invoke('integrations:apply', { token: preview.token });
-      await onDone();
+      const result = await window.workbench.invoke('integrations:apply', { token: preview.token });
+      if (result !== null) await onDone();
     } catch (e) {
       setPreview(undefined);
       setError(errorText(e));
@@ -439,7 +449,13 @@ export function SyncForm({
           options={[
             { value: 'push', label: 'Athena → ' + integrationTargets[cli] },
             { value: 'pull', label: integrationTargets[cli] + ' → Athena' },
-            { value: 'remove', label: '从此 CLI 移除', disabled: !linked },
+            {
+              value: 'remove',
+              label: '从此 CLI 移除',
+              disabled:
+                !linked ||
+                Boolean(binding?.reported && binding.cli === cli && binding.scope === scope),
+            },
           ]}
         />
       </div>
@@ -615,5 +631,62 @@ export function SkillEditor({ item, busy, onDone }: { item?: ManagedIntegration 
         </ActionButton>
       </div>
     </form>
+  );
+}
+
+export function SkillFiles({ id }: { id: string }) {
+  const [files, setFiles] = useState<string[]>([]),
+    [next, setNext] = useState<number>(),
+    [total, setTotal] = useState<number>();
+  const [loading, setLoading] = useState(false),
+    [error, setError] = useState('');
+  async function load(offset: number) {
+    if (loading) return;
+    setLoading(true);
+    setError('');
+    try {
+      const page = await window.workbench.invoke<{
+        files: string[];
+        total: number;
+        nextOffset?: number;
+      }>('integrations:skill-files', { id, offset });
+      setFiles((previous) => (offset ? [...previous, ...page.files] : page.files));
+      setTotal(page.total);
+      setNext(page.nextOffset);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <details
+      className="library-source skill-files"
+      onToggle={(e) => {
+        if (e.currentTarget.open && total === undefined) void load(0);
+      }}
+    >
+      <summary>包内文件{total !== undefined ? '（' + total + '）' : ''}</summary>
+      {files.length > 0 && (
+        <ul>
+          {files.map((f) => (
+            <li key={f}>
+              <code>{f}</code>
+            </li>
+          ))}
+        </ul>
+      )}
+      {loading && <small role="status">正在读取文件清单…</small>}
+      {error && (
+        <p role="alert">
+          {error} <ActionButton onPress={() => void load(next ?? 0)}>重新读取</ActionButton>
+        </p>
+      )}
+      {next !== undefined && (
+        <ActionButton isDisabled={loading} onPress={() => void load(next)}>
+          显示更多文件
+        </ActionButton>
+      )}
+    </details>
   );
 }

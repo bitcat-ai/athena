@@ -3248,8 +3248,17 @@ html[data-theme='dark'] .composer [data-slot='prompt-input-shell'] {
   border-color: transparent;
 }
 .composer .composer-skill-reference {
+  gap: 4px;
+  max-width: 100%;
   color: var(--foreground);
   background: var(--surface-secondary);
+}
+.composer-skill-reference > svg {
+  flex: none;
+}
+.composer-skill-reference > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .image-reading {
   padding: 8px;

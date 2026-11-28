@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from 'react';
 import {
+  AiBookIcon,
   Archive01Icon,
   ArrowDown02Icon,
   ArrowExpand01Icon,
@@ -141,6 +142,7 @@ const motions = new Map<unknown, Motion>([
   [Mic01Icon, pop],
   [CopyIcon, pop],
   [BookOpen01Icon, pop],
+  [AiBookIcon, pop],
   [ArrowExpand01Icon, pop],
   [UsersIcon, pop],
   [KeyboardIcon, pop],

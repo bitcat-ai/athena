@@ -304,11 +304,6 @@
   }
 }
 
-.skill-view-filter {
-  width: fit-content;
-  margin-bottom: 16px;
-}
-
 .library-values {
   margin: 0;
   max-height: 180px;
@@ -339,4 +334,29 @@
 }
 .library-values ins {
   text-decoration: none;
+}
+
+.skill-files ul {
+  margin: 4px 0;
+  padding: 8px 12px;
+  max-height: 180px;
+  overflow: auto;
+  list-style: none;
+  background: var(--surface-secondary);
+  border-radius: 12px;
+}
+.skill-files li {
+  overflow-wrap: anywhere;
+}
+
+.library-skill-description {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.library-binding code {
+  display: block;
+  overflow-wrap: anywhere;
 }

@@ -60,3 +60,67 @@ test('only the selected library package can supply a nested reference for this t
     /相对路径/,
   );
 });
+
+test('an enabled Skill is discoverable without a selected chip and uses one slot across its resources', async (t) => {
+  const { createTurnSkillService } = await import('../src/main/task-skills');
+  const { mkdtemp, writeFile, mkdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const dir = await mkdtemp(path.join(tmpdir(), 'athena-skill-service-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(path.join(dir, 'references'));
+  await writeFile(path.join(dir, 'SKILL.md'), 'Read the reference.');
+  await writeFile(path.join(dir, 'references/name'), 'ORION');
+  const entry = (
+    name: string,
+    access: import('../src/shared/skills').SkillAccess,
+  ): import('../src/shared/skills').WorkspaceSkill => ({
+    libraryId: name,
+    name,
+    access,
+    source: 'athena',
+    availability: 'usable',
+    diagnostics: [],
+    entryPath: path.join(dir, 'SKILL.md'),
+    packagePath: dir,
+  });
+  const enabled = entry('published', 'enabled'),
+    other = entry('other', 'enabled'),
+    manual = entry('manual', 'manual'),
+    off = entry('off', 'disabled'),
+    explicit = { ...entry('explicit', 'enabled'), userInvocableOnly: true };
+  const controller = new AbortController();
+  const call = createTurnSkillService(
+    dir,
+    [],
+    2,
+    async () => [enabled, other, manual, off, explicit],
+    controller.signal,
+  );
+  const list = JSON.parse((await call('workbench_skill_list', {})).text).skills.filter(
+    (s: { source?: string }) => s.source === 'library',
+  ) as { id: string }[];
+  assert.deepEqual(
+    list.map((s) => s.id),
+    ['published', 'other'],
+  );
+  const use = (id: string, resource = 'SKILL.md') =>
+    call('workbench_skill_read', { id, name: id, source: 'library', resource });
+  for (const name of ['manual', 'off', 'explicit']) await assert.rejects(use(name));
+  await assert.rejects(use('published', 'missing-file'));
+  const [first, second] = await Promise.allSettled([use('published'), use('other')]);
+  assert.equal(first.status, 'fulfilled');
+  assert.equal(second.status, 'rejected');
+  assert.equal(JSON.parse((await use('published', 'references/name')).text).content, 'ORION');
+  // A package's file names are disclosed only after access is checked.
+  await writeFile(
+    path.join(dir, 'SKILL.md'),
+    '---\nname: published\ndescription: Test guide\n---\nRead references/name.',
+  );
+  const resources = JSON.parse(
+    (await call('workbench_skill_resources', { name: 'published', source: 'library' })).text,
+  );
+  assert.deepEqual(resources.files, ['SKILL.md', 'references/name']);
+  await assert.rejects(call('workbench_skill_resources', { name: 'off', source: 'library' }));
+  controller.abort();
+  await assert.rejects(use('published'));
+});

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { skillMetadata } from './skill-registry';
 import { checkNativeMcp } from './native-mcp-check';
 import { stringify as yaml } from 'yaml';
 import { lock } from 'proper-lockfile';
@@ -15,7 +16,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import type { AgentId } from '../shared/types';
-import type { WorkspaceSkill } from '../shared/skills';
+import type { SkillAccess, WorkspaceSkill } from '../shared/skills';
 import {
   integrationTargets,
   type IntegrationInventory,
@@ -55,6 +56,7 @@ import {
 import {
   existingPackage,
   inspectPackage,
+  skillResourcePage,
   recoverPackageSwap,
   replacePackage,
   stagePackage,
@@ -62,6 +64,10 @@ import {
 } from './portable-skill';
 
 interface Binding {
+  manualOnly?: boolean;
+  reported?: boolean;
+  folderApproved?: boolean;
+  needsComparison?: boolean;
   cli: AgentId;
   scope: IntegrationScope;
   workspace?: string;
@@ -79,6 +85,8 @@ interface Item {
   origin: string;
   description: string;
   revision: string;
+  skillAccess?: SkillAccess;
+  userInvocableOnly?: boolean;
   sealed?: string;
   transport?: McpDefinition['transport'];
   extensions?: { cli: AgentId; keys: string[]; sealed: string };
@@ -89,6 +97,8 @@ interface Catalog {
   items: Item[];
 }
 interface Choice {
+  sourceDirectory?: string;
+  folderApproved?: boolean;
   location: NativeLocation;
   name: string;
 }
@@ -98,6 +108,7 @@ interface Plan extends Choice {
   revision: string;
   before: string | null;
   direction: SyncDirection;
+  confirmFolder?: string;
 }
 interface LibraryOptions {
   directory: string;
@@ -202,11 +213,12 @@ function kind(v: unknown): IntegrationKind {
 }
 const sameKeys = (a: string[], b: string[]) =>
   a.length === b.length && a.every((k, i) => k === b[i]);
+const manualOnly = (i:Item) => Boolean(i.userInvocableOnly || i.bindings.some(b=>b.manualOnly));
 const itemScope = (i: Item): IntegrationScope => (i.workspace ? 'project' : 'user');
 const visible = (i: { workspace?: string }, workspace: string) =>
   !i.workspace || i.workspace === workspace;
 const filename = (k: IntegrationKind, c: Choice) =>
-  k === 'skill' ? path.join(c.location.skills, c.name) : c.location.file;
+  k === 'skill' ? (c.sourceDirectory ?? path.join(c.location.skills, c.name)) : c.location.file;
 const candidateId = (k: IntegrationKind, c: Choice) =>
   digest(
     JSON.stringify([
@@ -358,6 +370,8 @@ export class IntegrationLibrary {
     if (pkg.name !== item.name) throw new Error('Skill 包名称与现有条目不同');
     item.revision = pkg.revision;
     item.description = pkg.description;
+    item.userInvocableOnly = pkg.userInvocableOnly;
+    if (manualOnly(item) && item.skillAccess === 'enabled') item.skillAccess = 'manual';
     const dest = this.packagePath(item);
     if ((await existingPackage(dest))?.revision === pkg.revision) return;
     const stage = await stagePackage(pkg, path.dirname(dest));
@@ -447,6 +461,8 @@ export class IntegrationLibrary {
             name: i.name,
             description: i.description,
             source: 'athena',
+            libraryId: i.id,
+            access: i.skillAccess ?? 'manual',
             libraryScope: itemScope(i),
             packagePath: pkg,
             entryPath: entry,
@@ -454,7 +470,14 @@ export class IntegrationLibrary {
             diagnostics: [],
           };
           try {
-            result.contentHash = digest(await readFile(entry));
+            const contents = await readFile(entry);
+            result.contentHash = digest(contents);
+            result.userInvocableOnly =
+              manualOnly(i) || skillMetadata(contents.toString('utf8'))?.userInvocableOnly;
+            if (i.skillAccess === 'disabled') {
+              result.availability = 'unavailable';
+              result.diagnostics.push({ code: 'disabled', message: '此 Skill 已在 Athena 中停用' });
+            }
           } catch {
             result.availability = 'unavailable';
             result.diagnostics.push({
@@ -465,6 +488,26 @@ export class IntegrationLibrary {
           return result;
         }),
     );
+  }
+  setSkillAccess(ws: string, input: Record<string, unknown>) {
+    return this.run(async () => {
+      const state = await this.load(),
+        item = this.item(state.data, ws, input.id);
+      const mode = input.access;
+      if (item.kind !== 'skill' || !['enabled', 'manual', 'disabled'].includes(String(mode)))
+        throw new Error('Skill 使用方式无效');
+      if (item.revision !== input.revision || (item.skillAccess ?? 'manual') !== input.previous)
+        throw new Error('Skill 已变化，请刷新后重试');
+      if (mode === 'enabled') {
+        const pkg = await inspectPackage(this.packagePath(item));
+        if (pkg.revision !== item.revision) throw new Error('包内容已变化，请先更新 Skill');
+        if (pkg.userInvocableOnly || manualOnly(item))
+          throw new Error('此 Skill 只能由用户手动选择');
+      }
+      item.skillAccess = mode as SkillAccess;
+      await this.save(state);
+      return item.id;
+    });
   }
   private async candidates(ws: string, k: IntegrationKind) {
     const map = new Map<string, Choice>();
@@ -539,6 +582,15 @@ export class IntegrationLibrary {
             ? home
             : path.dirname(c.location.skills);
       await ensureReadablePath(root, where);
+      if (c.sourceDirectory) {
+        try {
+          if ((await realpath(where)) !== c.sourceDirectory)
+            throw new Error('来源文件夹已移动，请重新绑定');
+        } catch (e) {
+          if (missing(e)) return { hash: null };
+          throw e;
+        }
+      }
       const pkg = await existingPackage(where);
       return { hash: pkg?.revision ?? null, pkg };
     }
@@ -549,7 +601,18 @@ export class IntegrationLibrary {
     return { hash: raw === undefined ? null : valueHash(raw), raw, contents };
   }
   private locate(ws: string, k: IntegrationKind, b: Binding): Choice | undefined {
-    const location = this.locations(ws, k).find((l) => bound(k, b, { location: l, name: b.name }));
+    const locations = this.locations(ws, k);
+    if (k === 'skill' && b.reported && path.isAbsolute(b.file)) {
+      const base = locations.find((l) => l.cli === b.cli && l.scope === b.scope);
+      if (!base) return;
+      return {
+        location: { ...base, skills: path.dirname(b.file) },
+        name: b.name,
+        sourceDirectory: b.file,
+        folderApproved: b.folderApproved,
+      };
+    }
+    const location = locations.find((l) => bound(k, b, { location: l, name: b.name }));
     return location ? { location, name: b.name } : undefined;
   }
   async inventory(ws: string, type: unknown): Promise<IntegrationInventory> {
@@ -567,6 +630,9 @@ export class IntegrationLibrary {
           scope: itemScope(i),
           revision: i.revision,
           origin: i.origin,
+          ...(k === 'skill'
+            ? { skillAccess: i.skillAccess ?? 'manual', userInvocableOnly: manualOnly(i) }
+            : {}),
           description: i.description,
           nativeRequirement: i.extensions
             ? integrationTargets[i.extensions.cli] + ' · ' + i.extensions.keys.join('、')
@@ -575,7 +641,7 @@ export class IntegrationLibrary {
             i.bindings
               .filter((b) => visible(b, ws))
               .map(async (b): Promise<NativeBinding> => {
-                const view = { cli: b.cli, scope: b.scope, location: b.file };
+                const view = { cli: b.cli, scope: b.scope, location: b.file, reported: b.reported };
                 try {
                   const c = this.locate(ws, k, b);
                   if (!c) throw new Error('来源路径已改变');
@@ -585,15 +651,17 @@ export class IntegrationLibrary {
                   return {
                     ...view,
                     status:
-                      local && native
-                        ? 'conflict'
-                        : hash === null
-                          ? 'missing'
-                          : local
-                            ? 'local-changed'
-                            : native
-                              ? 'native-changed'
-                              : 'synced',
+                      k === 'skill' && hash === i.revision
+                        ? 'synced'
+                        : (local && native) || (b.needsComparison && hash !== i.revision)
+                          ? 'conflict'
+                          : hash === null
+                            ? 'missing'
+                            : local
+                              ? 'local-changed'
+                              : native
+                                ? 'native-changed'
+                                : 'synced',
                   };
                 } catch (e) {
                   return {
@@ -618,11 +686,23 @@ export class IntegrationLibrary {
         b.file === input.location &&
         visible(b, ws),
     );
-    if (!link || item.kind !== 'mcp') throw new Error('未找到已同步的 MCP 条目');
-    const choice = this.locate(ws, 'mcp', link);
+    if (!link) throw new Error('未找到已绑定的条目');
+    const choice = this.locate(ws, item.kind, link);
     if (!choice) throw new Error('配置路径已变化');
-    const snapshot = await this.snapshot('mcp', choice);
-    if (snapshot.hash !== link.nativeRevision) throw new Error('原生配置已变化，请先核对差异');
+    const snapshot = await this.snapshot(item.kind, choice);
+
+    if (item.kind === 'skill') {
+      const pkg = snapshot.pkg;
+      if (!pkg || pkg.name !== item.name || pkg.revision !== item.revision)
+        throw new Error('目标 Skill 包与资料库不一致');
+      return (
+        '已核对 SKILL.md 和完整包（' +
+        Object.values(pkg.files).filter((f) => f !== 'dir').length +
+        ' 个文件）'
+      );
+    }
+    if (snapshot.hash !== link.nativeRevision || item.revision !== link.itemRevision)
+      throw new Error('内容已变化，请先核对差异');
     return checkNativeMcp(
       link.cli,
       executable,
@@ -657,11 +737,34 @@ export class IntegrationLibrary {
     which: unknown,
     id?: unknown,
     revision?: unknown,
-    origin = 'Athena',
+    provider?: AgentId,
+    providerManualOnly?: boolean,
   ) {
     return this.run(async () => {
       const pkg = await inspectPackage(directory),
         s = await this.load();
+      let source: Choice | undefined;
+      if (!id) {
+        const locations = this.locations(ws, 'skill'),
+          root = path.dirname(path.resolve(directory)),
+          nativeName = path.basename(directory);
+        const native = locations.find(
+          (l) => (!provider || l.cli === provider) && l.skills === root,
+        );
+        if (native && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(nativeName))
+          source = { location: native, name: nativeName };
+        else if (provider) {
+          const sourceScope = within(await realpath(ws), pkg.directory) ? 'project' : 'user';
+          const base = locations.find((l) => l.cli === provider && l.scope === sourceScope)!;
+          source = {
+            location: { ...base, skills: path.dirname(pkg.directory) },
+            name: pkg.name,
+            sourceDirectory: pkg.directory,
+          };
+        }
+        if (source)
+          return this.importSkillPackage(s, ws, scope(which), source, pkg, providerManualOnly);
+      }
       const item = id
         ? this.item(s.data, ws, id)
         : this.newItem(
@@ -670,7 +773,7 @@ export class IntegrationLibrary {
             'skill',
             assertName(pkg.name),
             scope(which),
-            origin + ' · ' + pkg.directory,
+            'Athena · ' + pkg.directory,
           );
       if (item.kind !== 'skill' || (id && item.revision !== revision))
         throw new Error('Skill 已变化，请刷新后重试');
@@ -678,6 +781,12 @@ export class IntegrationLibrary {
       await this.save(s);
       return item.id;
     });
+  }
+  async skillFiles(ws: string, id: unknown, offset: unknown) {
+    const { data } = await this.load(),
+      item = this.item(data, ws, id);
+    if (item.kind !== 'skill') throw new Error('条目不是 Skill');
+    return skillResourcePage(this.packagePath(item), offset);
   }
   async skillEntry(ws: string, id: unknown) {
     const { data } = await this.load(),
@@ -726,9 +835,12 @@ export class IntegrationLibrary {
       }
     });
   }
-  private attach(item: Item, c: Choice, ws: string, hash: string) {
+  private attach(item: Item, c: Choice, ws: string, hash: string, manualInvocation?:boolean) {
+    const prior=item.bindings.find(b=>bound(item.kind,b,c));
     const link: Binding = {
+      manualOnly:manualInvocation??prior?.manualOnly,
       cli: c.location.cli,
+      ...(c.sourceDirectory ? { reported: true, folderApproved: c.folderApproved } : {}),
       scope: c.location.scope,
       workspace: c.location.scope === 'project' ? ws : undefined,
       file: filename(item.kind, c),
@@ -739,6 +851,59 @@ export class IntegrationLibrary {
     };
     item.bindings = item.bindings.filter((b) => !bound(item.kind, b, c));
     item.bindings.push(link);
+    if(link.manualOnly && item.skillAccess==='enabled')item.skillAccess='manual';
+    return link;
+  }
+  private async importSkillPackage(
+    state: Awaited<ReturnType<IntegrationLibrary['load']>>,
+    ws: string,
+    which: IntegrationScope,
+    source: Choice,
+    pkg: SkillPackage,
+    providerManualOnly?: boolean,
+  ) {
+    const existing = state.data.items.find(
+      (i) =>
+        i.kind === 'skill' &&
+        i.name === pkg.name &&
+        i.workspace === (which === 'project' ? ws : undefined),
+    );
+    const item =
+      existing ??
+      this.newItem(
+        state.data,
+        ws,
+        'skill',
+        assertName(pkg.name),
+        which,
+        integrationTargets[source.location.cli],
+      );
+    if (!existing) await this.setPackage(item, pkg);
+    if (item.revision !== pkg.revision) {
+      const prior = item.bindings.find((b) => bound('skill', b, source));
+      if (!prior) {
+        const link = this.attach(item, source, ws, pkg.revision,providerManualOnly);
+        link.needsComparison = true;
+      }
+      if(prior && providerManualOnly!==undefined){
+        prior.manualOnly=providerManualOnly;
+        if(providerManualOnly && item.skillAccess==='enabled')item.skillAccess='manual';
+      }
+      if (!prior || providerManualOnly!==undefined) await this.save(state);
+      return {
+        id: item.id,
+        compare: {
+          cli: source.location.cli,
+          scope: source.location.scope,
+          location: filename('skill', source),
+          reported: Boolean(source.sourceDirectory),
+        },
+      };
+    }
+    const prior = item.bindings.find((b) => bound('skill', b, source));
+    this.attach(item, { ...source, folderApproved: prior?.folderApproved }, ws, pkg.revision,providerManualOnly);
+    await this.save(state);
+    return item.id;
   }
   importNative(ws: string, input: Record<string, unknown>) {
     return this.run(async () => {
@@ -748,6 +913,7 @@ export class IntegrationLibrary {
       const snap = await this.snapshot(k, c);
       if (!snap.hash) throw new Error('原生条目已移除');
       const s = await this.load();
+      if (k === 'skill') return this.importSkillPackage(s, ws, scope(input.scope), c, snap.pkg!);
       const item = this.newItem(
         s.data,
         ws,
@@ -756,8 +922,7 @@ export class IntegrationLibrary {
         scope(input.scope),
         integrationTargets[c.location.cli],
       );
-      if (k === 'mcp') await this.importDefinition(item, c.location.cli, snap.raw);
-      else await this.setPackage(item, snap.pkg!);
+      await this.importDefinition(item, c.location.cli, snap.raw);
       this.attach(item, c, ws, snap.hash);
       await this.save(s);
       return item.id;
@@ -768,7 +933,10 @@ export class IntegrationLibrary {
     if (!Object.hasOwn(integrationTargets, cli)) throw new Error('目标 CLI 不受支持');
     const s = scope(input.scope);
     const bindings = i.bindings.filter((b) => b.cli === cli && b.scope === s && visible(b, ws));
-    const link = input.location ? bindings.find((b) => b.file === input.location) : bindings[0];
+    const link = input.location
+      ? bindings.find((b) => b.file === input.location)
+      : bindings.find((b) => !b.reported);
+    if (input.location && !link) throw new Error('来源绑定已变化，请刷新');
     if (link) {
       const c = this.locate(ws, i.kind, link);
       if (!c) throw new Error('绑定路径已改变');
@@ -791,8 +959,16 @@ export class IntegrationLibrary {
     const c = await this.target(ws, i, input),
       snap = await this.snapshot(i.kind, c);
     const binding = i.bindings.find((b) => bound(i.kind, b, c));
+    if (direction === 'remove' && c.sourceDirectory)
+      throw new Error('此目录是原始来源，只允许同步或回读');
     if (direction === 'remove' && !binding) throw new Error('仅可移除已绑定的原生条目');
     if (direction === 'pull' && !snap.hash) throw new Error('目标条目不存在');
+    if (
+      snap.pkg?.hasGitMetadata &&
+      direction !== 'pull' &&
+      (direction === 'remove' || snap.hash !== i.revision)
+    )
+      throw new Error('此包包含 Git 元数据，请从原包回读，或同步到独立的 CLI 安装目录');
     let changes: string[] = [];
     let fields: SyncPreview['fields'];
     let notice: string | undefined;
@@ -859,7 +1035,12 @@ export class IntegrationLibrary {
     }
     const token = randomUUID();
     if (this.plans.size >= 100) this.plans.delete(this.plans.keys().next().value!);
+    const confirmFolder =
+      c.sourceDirectory && !c.folderApproved && direction === 'push' && changes.length
+        ? c.sourceDirectory
+        : undefined;
     this.plans.set(token, {
+      confirmFolder,
       ...c,
       item: i.id,
       workspace: ws,
@@ -877,16 +1058,21 @@ export class IntegrationLibrary {
         changes.length &&
         snap.hash &&
         (!binding ||
+          binding.needsComparison ||
           (binding.nativeRevision !== snap.hash &&
             (direction !== 'pull' || binding.itemRevision !== i.revision)) ||
           (direction === 'pull' && binding.itemRevision !== i.revision)),
       ),
       changes,
       fields,
-      notice,
+      notice: confirmFolder ? '首次回写此自定义目录时，请选定原文件夹。' : notice,
     };
   }
-  apply(ws: string, token: unknown) {
+  confirmationFolder(ws: string, token: unknown) {
+    const plan = this.plans.get(String(token));
+    return plan?.workspace === ws ? plan.confirmFolder : undefined;
+  }
+  apply(ws: string, token: unknown, pickedFolder?: string) {
     return this.run(async () => {
       const plan = this.plans.get(String(token));
       this.plans.delete(String(token));
@@ -896,6 +1082,11 @@ export class IntegrationLibrary {
         snap = await this.snapshot(i.kind, plan);
       if (plan.revision !== i.revision || snap.hash !== plan.before)
         throw new Error('内容已变化，请刷新差异后重新确认');
+      if (plan.confirmFolder) {
+        if (!pickedFolder || (await realpath(pickedFolder)) !== plan.confirmFolder)
+          throw new Error('请选择预览中的原始 Skill 目录');
+        plan.folderApproved = true;
+      }
       const dest = filename(i.kind, plan);
       if (plan.direction === 'pull') {
         if (i.kind === 'skill') await this.setPackage(i, snap.pkg!);
@@ -923,9 +1114,11 @@ export class IntegrationLibrary {
             )
           : undefined;
       const hash = remove ? null : (pkg?.revision ?? valueHash(raw));
-      if (hash !== snap.hash) await checkedPath(root, dest);
+      if (hash !== snap.hash)
+        await checkedPath(plan.sourceDirectory ? await realpath(root) : root, dest);
       const binding: Binding = {
         cli: plan.location.cli,
+        ...(plan.sourceDirectory ? { reported: true, folderApproved: plan.folderApproved } : {}),
         scope: plan.location.scope,
         workspace: plan.location.scope === 'project' ? ws : undefined,
         file: dest,

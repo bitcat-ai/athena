@@ -2,7 +2,7 @@ import type { ProviderSkill, ProviderSkillDiscovery, WorkspaceSkill } from '../s
 import type { ElementMention } from '../shared/types';
 import { composerCommands } from './composer-commands';
 
-/** What an inline token of the composer stands for: a page element or a Skill of the current CLI. */
+/** Inline references keep a page element or a Skill and its selected source. */
 export type ComposerToken = ElementMention | { skill: string; source?: 'local' | 'provider' };
 export const MAX_SKILLS = 3;
 
@@ -65,9 +65,23 @@ export function slashAllSkills(
       tokenName:
         reserved.has(skill.name) || ownedNames.has(skill.name) ? `local:${skill.name}` : skill.name,
     }));
-  return [...owned, ...shared].filter((skill) =>
-    skill.tokenName.toLowerCase().startsWith(query.toLowerCase()),
+  const prefix = query.toLowerCase();
+  return [...owned, ...shared].filter(
+    (skill) =>
+      skill.name.toLowerCase().startsWith(prefix) ||
+      skill.tokenName.toLowerCase().startsWith(prefix),
   );
+}
+
+export function skillReference(
+  skill: { name: string; tokenName: string; source: 'local' | 'provider' },
+  trigger: '$' | '/' = '$',
+) {
+  return {
+    type: 'token' as const,
+    text: trigger === '/' ? `/${skill.tokenName}` : `$${skill.name}`,
+    value: { skill: skill.name, source: skill.source },
+  };
 }
 
 export interface SkillSubmission {
@@ -86,8 +100,7 @@ export interface SkillSubmission {
 }
 
 /**
- * What a send carries for the Skills of a draft. Skills picked in the toolbar belong to the
- * workspace, Skills referenced inline belong to the CLI: each is checked against its own list.
+ * Validate each Skill against its own source before handing the draft to the host.
  */
 export function buildSkillSubmission(input: {
   segments: readonly Segment[];

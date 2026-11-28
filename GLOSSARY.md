@@ -16,6 +16,10 @@ _Avoid_: user-level plugin, default Skill
 A Skill advertised by the current CLI Agent adapter through its normalized Skill discovery capability. Its availability and metadata are owned by that provider rather than inferred from Athena's local filesystem scan.
 _Avoid_: local Skill, automatically trusted Skill
 
+**Skill service**
+
+A managed Skill that the user has enabled for discovery and on-demand reads in Athena conversations. Its full package can also be synchronized with independent CLI installations. Manual task selection and native CLI installation have separate lifecycles.
+
 **Skill source**:
 The scope from which a Skill is resolved: workspace, global, or provider. Workspace and global identify local packages; provider identifies metadata advertised by the current CLI Agent adapter.
 _Avoid_: trust level, installation scope
@@ -29,7 +33,7 @@ The bounded task context Athena sends to a CLI Agent for selected Skills, contai
 _Avoid_: automatic Skill execution, prompt expansion
 
 **Available Skill**:
-A Workspace Skill or Global Skill that passes Athena's entry-file, metadata, path-containment, and size checks at the time it is listed or revalidated.
+A Workspace Skill, Global Skill, or managed Skill that is eligible for the current task after its source, entry, and availability are revalidated.
 _Avoid_: installed Skill, enabled Skill
 
 ## External access

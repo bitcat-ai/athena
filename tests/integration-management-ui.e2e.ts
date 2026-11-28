@@ -147,7 +147,7 @@ try {
   await section.getByRole('button', { name: '资料库', exact: true }).click();
   await expect(row('legacy-docs')).toHaveCount(1);
   await section.getByLabel('搜索 MCP 服务').fill('no-such-service');
-  await expect(section).toContainText('没有匹配的结果');
+  await expect(section).toContainText('没有匹配的服务');
   await section.getByLabel('搜索 MCP 服务').fill('');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1060, 720));
   await page.evaluate(() => {
@@ -173,7 +173,7 @@ try {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
   }, skill);
   await page.getByRole('tab', { name: 'Skills', exact: true }).click();
-  await page.getByRole('button', { name: '管理与同步' }).click();
+  await expect(page.getByRole('heading', { name: 'Skill 服务' })).toBeVisible();
   await section.getByRole('button', { name: '添加 Skill' }).click();
   await dialog().getByRole('button', { name: '选择 Skill 文件夹' }).click();
   await expect(dialog()).toHaveCount(0);
@@ -190,13 +190,67 @@ try {
     ),
     label,
   );
-  await page.getByRole('button', { name: '用于任务', exact: true }).first().click();
-  await expect(page.getByRole('list', { name: 'Skills 列表' })).toContainText('portable-guide');
-  await page.getByRole('button', { name: '管理与同步' }).click();
+  const managed = section
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('button', { name: '管理 portable-guide' }) });
+  await managed.getByRole('button', { name: '启用服务' }).click();
+  await expect(managed).toContainText('服务已启用');
+  await section.getByRole('button', { name: '已启用', exact: true }).click();
+  await expect(managed.getByRole('button', { name: '用于任务' })).toBeEnabled();
+  if (shots) {
+    await page.screenshot({
+      animations: 'disabled',
+      path: path.join(shots, 'skill-services-dark.png'),
+    });
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark');
+      document.documentElement.dataset.theme = 'light';
+    });
+    await page.screenshot({ animations: 'disabled', path: path.join(shots, 'skill-services.png') });
+  }
+  await managed.getByRole('button', { name: '管理 portable-guide' }).click();
+  await dialog().locator('.skill-files summary').click();
+  await expect(
+    dialog().locator('.skill-files li').filter({ hasText: 'references/label.txt' }),
+  ).toBeVisible();
+  await dialog().getByRole('button', { name: '核验安装包' }).click();
+  await expect(dialog()).toContainText('已核对 SKILL.md 和完整包（2 个文件）');
+  if (shots)
+    await page.screenshot({
+      animations: 'disabled',
+      path: path.join(shots, 'skill-service-detail.png'),
+    });
+  await page.keyboard.press('Escape');
+  await expect(dialog()).toHaveCount(0);
+  await writeFile(
+    path.join(workspace, '.claude/skills/portable-guide/references/label.txt'),
+    'revised by native CLI',
+  );
+  await section.getByRole('button', { name: '刷新 Skills' }).click();
+  await managed.getByRole('button', { name: '管理 portable-guide' }).click();
+  const binding = dialog().locator('.library-binding').filter({ hasText: 'Claude Code' });
+  await expect(binding).toContainText('CLI 已更改');
+  await binding.getByRole('button', { name: '查看差异' }).click();
+  await expect(dialog().getByLabel('同步预览')).toContainText('references/label.txt');
+  await dialog().getByRole('button', { name: '采用 CLI 版本' }).click();
+  await expect(dialog()).toHaveCount(0);
+  await managed.getByRole('button', { name: '停用服务' }).click();
+  await section.getByRole('button', { name: '资料库', exact: true }).click();
+  await expect(managed).toContainText('已停用');
+  await expect(managed.getByRole('button', { name: '用于任务' })).toBeDisabled();
+  await managed.getByRole('button', { name: '启用服务' }).click();
+  await expect(managed.getByRole('button', { name: '用于任务' })).toBeEnabled();
   await row('portable-guide').getByRole('button', { name: '管理 portable-guide' }).click();
   await dialog().getByRole('button', { name: '同步到 CLI' }).click();
   await dialog().getByRole('button', { name: '确认同步' }).click();
   await expect(dialog()).toHaveCount(0);
+  assert.equal(
+    await readFile(
+      path.join(workspace, '.agents/skills/portable-guide/references/label.txt'),
+      'utf8',
+    ),
+    'revised by native CLI',
+  );
   await page.getByRole('tab', { name: 'MCP', exact: true }).click();
   await row('project-docs').getByRole('button', { name: '管理 project-docs' }).click();
   await dialog().getByRole('button', { name: '同步到 CLI' }).click();
