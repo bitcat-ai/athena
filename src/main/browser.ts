@@ -51,6 +51,7 @@ import {
   findOrphanChrome,
   lockBrowserProfile,
   processExists,
+  rememberChromeLaunch,
 } from './browser-profile';
 import { browserPageSource } from './browser-page';
 import {
@@ -1392,7 +1393,7 @@ export class BrowserRuntime {
           error: '浏览器已退出，请重新启动。',
         });
     });
-    return this.until(async () => {
+    const listening = await this.until(async () => {
       if (failure) throw failure;
       if (child.exitCode !== null || child.signalCode)
         throw new Error(
@@ -1402,6 +1403,10 @@ export class BrowserRuntime {
         );
       return endpoint || undefined;
     }, 20_000);
+    // Lets a later start tell this Chrome's lock from another computer's after the Mac is renamed.
+    // Without the note such a lock stays refused, so a failure to write it must not stop the start.
+    if (child.pid) await rememberChromeLaunch(profile, child.pid).catch(() => {});
+    return listening;
   }
 
   private async handleTarget(info: any): Promise<void> {

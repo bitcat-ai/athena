@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readlink, rm } from 'node:fs/promises';
+import { mkdtemp, readlink, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -242,3 +242,78 @@ test(
     }
   },
 );
+
+// macOS takes its host name from the network, so the lock of a Chrome started on this Mac can
+// carry a name the Mac no longer answers to.
+const earlier = 'earlier-name.local';
+async function renameLockHost(lock: string) {
+  const pid = Number(/-(\d+)$/.exec(await readlink(lock))![1]);
+  await rm(lock);
+  await symlink(`${earlier}-${pid}`, lock);
+  return pid;
+}
+
+test('an orphaned Chrome is taken back after the host name changed', options, async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'athena-renamed-'));
+  const lock = path.join(directory, 'agent-browser-profile/SingletonLock');
+  const host = fork(
+    new URL('./browser-start-recovery-host.ts', import.meta.url),
+    [directory, 'last'],
+    {
+      execArgv: ['--import', 'tsx'],
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    },
+  );
+  const runtime = createRuntime(directory);
+  let endpoint: string | undefined;
+  try {
+    const [message] = await once(host, 'message', { signal: AbortSignal.timeout(15_000) });
+    const original = message as { endpoint: string; drafts: Array<{ id: string; value: string }> };
+    endpoint = original.endpoint;
+    const hostExited = once(host, 'exit');
+    host.kill('SIGKILL');
+    await hostExited;
+    await renameLockHost(lock);
+
+    await runtime.start();
+    assert.equal(runtime.getState().status, 'ready');
+    assert.equal(runtime.getNativeConnection().endpoint, endpoint);
+    for (const { id, value } of original.drafts)
+      assert.deepEqual(await runtime.nativeEvaluate(id, "document.querySelector('input').value"), {
+        value,
+      });
+  } finally {
+    if (host.exitCode === null && host.signalCode === null) {
+      const exited = once(host, 'exit');
+      host.kill('SIGKILL');
+      await exited;
+    }
+    await runtime.dispose().catch(() => {});
+    await closeFixtureChrome(endpoint);
+    await rm(directory, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('Chrome starts again after it was killed and the host name changed', options, async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'athena-renamed-'));
+  const lock = path.join(directory, 'agent-browser-profile/SingletonLock');
+  const first = createRuntime(directory);
+  const second = createRuntime(directory);
+  try {
+    await first.start();
+    const pid = Number(/-(\d+)$/.exec(await readlink(lock))![1]);
+    process.kill(pid, 'SIGKILL');
+    await until(() => exited(pid), 'the killed Chrome to exit');
+    await first.dispose().catch(() => {});
+    // Chrome had no chance to remove its lock, and would refuse one that names another host.
+    assert.equal(await renameLockHost(lock), pid);
+
+    await second.start();
+    assert.equal(second.getState().status, 'ready');
+    assert.doesNotMatch(await readlink(lock), new RegExp(`^${earlier}-`));
+  } finally {
+    await first.dispose().catch(() => {});
+    await second.dispose().catch(() => {});
+    await rm(directory, { recursive: true, force: true, maxRetries: 5 });
+  }
+});

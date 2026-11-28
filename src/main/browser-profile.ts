@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open, readlink } from 'node:fs/promises';
+import { open, readFile, readlink, rename, rm, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -43,6 +44,46 @@ export function chromeArguments(profile: string): string[] {
   ];
 }
 
+/**
+ * This Mac, whatever it is called. macOS takes its host name from the network it is on; the
+ * hardware identifier stays. Only a digest of it is kept on disk.
+ */
+async function machine(): Promise<string | undefined> {
+  try {
+    const { stdout } = await exec('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], {
+      timeout: 2000,
+      maxBuffer: 256 * 1024,
+    });
+    const id = /"IOPlatformUUID" = "([0-9A-Fa-f-]{36})"/.exec(stdout)?.[1];
+    return id && createHash('sha256').update(id).digest('hex');
+  } catch {
+    return;
+  }
+}
+
+const launchNote = (profile: string) => profile + '.launch.json';
+
+/** Notes that this Mac started the Chrome with this PID on the profile. */
+export async function rememberChromeLaunch(profile: string, pid: number) {
+  if (process.platform !== 'darwin') return;
+  const here = await machine();
+  if (!here) return;
+  const temporary = launchNote(profile) + '.' + randomUUID();
+  await writeFile(temporary, JSON.stringify({ pid, machine: here }), { mode: 0o600 });
+  await rename(temporary, launchNote(profile));
+}
+
+async function startedHere(profile: string, pid: number) {
+  try {
+    const note = JSON.parse(await readFile(launchNote(profile), 'utf8'));
+    return (
+      note?.pid === pid && typeof note.machine === 'string' && note.machine === (await machine())
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function processExists(pid: number) {
   try {
     process.kill(pid, 0);
@@ -67,10 +108,20 @@ export async function findOrphanChrome(
     throw error;
   }
   const match = /^(.*)-(\d+)$/.exec(lock);
-  if (!match || match[1] !== hostname()) throw new Error(busy);
+  if (!match) throw new Error(busy);
   const pid = Number(match[2]);
   if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(busy);
-  if (!processExists(pid)) return; // Chrome itself recovers obsolete singleton files.
+  // The lock names the host as it was called when Chrome started, and a Mac is renamed by the
+  // network it joins. Under another name the lock is still ours when the process below is our
+  // Chrome on this profile, or, once that Chrome is gone, when this Mac is noted as its starter.
+  const gone = async (): Promise<undefined> => {
+    if (match[1] === hostname()) return; // Chrome itself recovers obsolete singleton files.
+    // Chrome refuses to start over a lock that names another host, so a stale one is removed
+    // here. Without the note the profile may be in use from another computer: it stays refused.
+    if (!(await startedHere(profile, pid))) throw new Error(busy);
+    await rm(join(profile, 'SingletonLock'), { force: true });
+  };
+  if (!processExists(pid)) return gone();
   const options = { timeout: 2000, maxBuffer: 32 * 1024 };
   try {
     const { stdout } = await exec(
@@ -120,7 +171,7 @@ export async function findOrphanChrome(
     }
     throw new Error(unavailable);
   } catch (error) {
-    if (!processExists(pid)) return;
+    if (!processExists(pid)) return gone();
     throw new Error(error instanceof Error && error.message === busy ? busy : unavailable);
   }
 }
