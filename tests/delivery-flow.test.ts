@@ -162,6 +162,25 @@ test('nothing is built before the person has agreed to the requirements and to t
   assert.match(refused('workbench_code_write')!, /还没有得到确认/);
 });
 
+test('the requirements wait for the entry of the bundled Skill, not for a package or a file that shares its name', () => {
+  const w = world();
+  const p = pack();
+  const waiting = () => w.flow.refuse(w.id, p, 'workbench_prd_save', {});
+  const read = (args: Record<string, unknown>) =>
+    w.flow.note(w.id, p, 'workbench_skill_read', { name: DELIVERY_SKILL, ...args }, w.ok());
+  w.flow.begin(w.id, p, '把它实现了吧');
+
+  read({ source: 'library' });
+  assert.match(waiting()!, new RegExp(DELIVERY_SKILL));
+  read({ id: 'library-1' });
+  assert.match(waiting()!, new RegExp(DELIVERY_SKILL));
+  read({ resource: 'references/notes.md' });
+  assert.match(waiting()!, new RegExp(DELIVERY_SKILL));
+
+  read({ source: 'builtin', resource: 'SKILL.md' });
+  assert.equal(waiting(), undefined);
+});
+
 test('a plan that need not be confirmed opens the build in the same turn', async () => {
   const w = world();
   const p = pack({ confirmPlan: false });

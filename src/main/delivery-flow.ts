@@ -160,7 +160,11 @@ export class DeliveryFlow {
     const ok = !result.isError;
     const component = args.component as DeliveryRole;
     const add = <T>(list: T[], item: T) => (list.includes(item) ? list : [...list, item]);
-    if (name === 'workbench_skill_read' && ok && args.name === DELIVERY_SKILL) state.skill = true;
+    // The bundled Skill's entry is meant: a library package of the same name, or another file of
+    // the package, says nothing about how the documents are written.
+    const entry =
+      args.id === undefined && args.source !== 'library' && (args.resource ?? 'SKILL.md') === 'SKILL.md';
+    if (name === 'workbench_skill_read' && ok && args.name === DELIVERY_SKILL && entry) state.skill = true;
     else if (name === 'workbench_knowledge_locate' && ok && /"matched":true/.test(result.text)) state.located = true;
     else if (name === 'workbench_knowledge_read' && ok && typeof args.ref === 'string')
       state.knowledge = add(state.knowledge, args.ref).slice(-40);
