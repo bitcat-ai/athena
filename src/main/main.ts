@@ -76,6 +76,7 @@ import { taskSkillTools, createTurnSkillService } from './task-skills';
 import { LocalMcp, localMcpTools } from './local-mcp';
 import { PagePreview, fastPreviewModel, previewResultTool, wantsPagePreview } from './page-preview';
 import { selectedLayout, isSelectedAppearance, recentLocalPreviews } from './selected-layout';
+import { loginProxy } from './login-environment';
 import { spokenTurnModel } from './spoken-turn';
 import {
   askQuickEdit,
@@ -3867,7 +3868,10 @@ async function invoke(action: string, payload: unknown) {
 }
 
 async function launch() {
-  await app.whenReady();
+  // Started from the Dock, the app has none of the proxy settings a terminal would have passed
+  // on, and an agent's command-line tool that connects directly may be refused outright.
+  const [proxy] = await Promise.all([loginProxy(), app.whenReady()]);
+  Object.assign(process.env, proxy);
   if (process.platform === 'darwin') {
     Menu.setApplicationMenu(
       Menu.buildFromTemplate([
