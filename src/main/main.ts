@@ -2659,7 +2659,22 @@ async function invoke(action: string, payload: unknown) {
     assertOpenConversation(store.data.conversations, conversation);
     if (conversation.workspace && conversation.workspace !== store.data.settings.workspace)
       throw new Error('请回到当前工作目录的对话后开始语音');
-    const connection = await liveVoice.connect(data.requestId, conversation.id, data.sdp);
+    // Greeted, the assistant names the page it finds open. Athena's own start page and an empty
+    // tab are not pages the person opened; only the title goes along, never the address.
+    const pane = browser?.getState();
+    const openTab =
+      pane?.status === 'ready' ? pane.tabs.find((item) => item.id === pane.activeTabId) : undefined;
+    const pageTitle =
+      openTab && !['about:blank', demoUrl, demoUrl + '/'].includes(openTab.url)
+        ? openTab.title
+        : undefined;
+    const connection = await liveVoice.connect(
+      data.requestId,
+      conversation.id,
+      data.sdp,
+      false,
+      pageTitle,
+    );
     usage.voiceStart(string(data.requestId, 150), LIVE_VOICE_MODEL);
     saveUsage();
     return connection;
