@@ -64,7 +64,7 @@ test('a workspace the business keeps running is listed and shown while in use, a
   assert.deepEqual(listed.map((item) => item.lastUsedAt), [0, 0]);
   assert.equal(pool.boundRunning('shop-fe'), true);
   assert.equal(pool.boundRunning('shop-server'), false);
-  assert.deepEqual(pool.describe('bound:shop-fe'), { name: '订单管理 · 前端', runtime: 'frontend' });
+  assert.deepEqual(pool.describe('bound:shop-fe'), { name: '订单管理 · 前端', runtime: 'frontend', provider: 'coder' });
 
   // What is run there shows as that conversation's sandbox, with the command and its output.
   const work = pool.activity('shop-server', 'conversation-1')!;

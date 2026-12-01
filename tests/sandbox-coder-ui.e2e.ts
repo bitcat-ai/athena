@@ -5,7 +5,7 @@
  * The connection is handed over in the environment, so the keychain is not involved.
  */
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { _electron as electron, expect } from '@playwright/test';
 import { CoderApi } from '../src/main/coder-api';
@@ -28,26 +28,8 @@ const environment = 'Coder · ' + (template.display_name || template.name);
 const root = process.cwd();
 await mkdir(path.join(root, '.runtime'), { recursive: true });
 const directory = await mkdtemp(path.join(root, '.runtime/sandbox-coder-'));
-const profile = path.join(directory, 'profile'),
-  workspace = path.join(directory, 'workspace');
+const profile = path.join(directory, 'profile');
 await mkdir(profile);
-await mkdir(workspace);
-await writeFile(
-  path.join(profile, 'workspace.json'),
-  JSON.stringify({
-    settings: { workspace, agent: 'claude' },
-    conversations: [],
-    recordings: [],
-    onboarding: {
-      version: 1,
-      status: 'complete',
-      stage: 'ready',
-      required: false,
-      workspaceConfirmed: workspace,
-      browserDeferred: true,
-    },
-  }),
-);
 const output = path.join(root, 'test-results/sandbox-coder-ui');
 await mkdir(output, { recursive: true });
 const launch = (extra: Record<string, string>) => {
@@ -71,12 +53,13 @@ const mine = async () => {
   );
 };
 const errors: string[] = [];
-const open = async (app: Awaited<ReturnType<typeof launch>>) => {
+const open = async (app: Awaited<ReturnType<typeof launch>>, firstRun = false) => {
   const page = await app.firstWindow();
   page.on('pageerror', (error) => errors.push(error.message));
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.evaluate('window.__name = fn => fn');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1500, 960));
+  if (firstRun) await page.getByRole('button', { name: '跳过设置', exact: true }).click();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('tab', { name: '沙箱' }).click();
   return page;
@@ -85,7 +68,7 @@ const open = async (app: Awaited<ReturnType<typeof launch>>) => {
 // Not connected: the form is there, and a wrong token is refused without anything being stored.
 let app = await launch({});
 try {
-  const page = await open(app);
+  const page = await open(app, true);
   const section = page.getByRole('region', { name: 'Coder', exact: true });
   const connect = section.getByRole('button', { name: '连接', exact: true });
   await expect(connect).toBeDisabled();
@@ -140,8 +123,9 @@ try {
   );
   await expect(count).toHaveText('0 个沙箱');
 
-  // Coder templates come first among the environments, so a new sandbox goes there.
-  await expect(panel.locator('[data-choice-label="运行环境"]')).toContainText(environment);
+  const environments = panel.locator('[data-choice-label="运行环境"]');
+  await environments.click();
+  await page.getByRole('option', { name: environment, exact: true }).click();
   const name = panel.getByRole('textbox', { name: '沙箱名称' });
   await name.fill('支付页重构');
   await panel.getByRole('button', { name: '新建', exact: true }).click();
@@ -160,6 +144,14 @@ try {
     state.instances.map((item) => item.provider),
     ['coder', 'coder'],
   );
+  // A personal remote workspace is usable even after skipping the Mac's workspace setup.
+  const target = state.instances.find((item) => item.name === '支付页重构')!.id;
+  const result = await page.evaluate(
+    (target) => window.workbench.invoke<{ isError?: boolean; text: string }>('sandbox:connect', { target }),
+    target,
+  );
+  assert.ok(!result.isError, result.text);
+  await page.getByRole('button', { name: '关闭预览', exact: true }).click();
   await page.screenshot({ path: path.join(output, 'two-running.png') });
   await section.scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(output, 'connected.png') });
