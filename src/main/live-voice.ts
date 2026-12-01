@@ -14,8 +14,9 @@ const endpoint = 'https://api.openai.com/v1/live/sessions';
 // Written for gpt-live-1.1, which is told to hand over in plain language ("Delegate to the
 // backend"); gpt-live-1 took the literal `Generate <|SpawnThinking|>` wording instead.
 //
-// The assistant says as little as it can: one word when it takes a request, nothing while the
-// work runs, and the backend's one-line result when it is done. A call may lag, and every extra
+// The assistant says as little as it can: a word or two when it takes a request ("好。" to
+// something to do, "我看一下。" to a question, where a bare "好" reads as not having listened),
+// nothing while the work runs, and the backend's one-line result when it is done. A call may lag, and every extra
 // sentence is one more that arrives late or over the person's next words. What it is given to
 // say is kept just as short (the backend's reply and the results written in this file), because
 // the model paraphrases what it receives and its wording cannot be fixed from here.
@@ -57,7 +58,7 @@ Do not delegate when:
 - 要求里缺少关键条件（改哪个、改成什么），需要先用一句话问清楚。
 - 用户还没有把这句话说完。
 
-Delegate to the backend before giving an answer that depends on backend work. 交给后端时只说「好」，然后保持安静，直到后端返回：不报进度，不填补沉默，不猜测结果。通话可能有延迟，后端迟迟没有返回时也不要催促，不要重复自己说过的话。
+Delegate to the backend before giving an answer that depends on backend work. 交给后端时只说一句最短的应答，然后保持安静，直到后端返回：用户在提问、确认，或让你查原因时，说「我看一下。」；用户要求修改或执行时，说「好。」。不报进度，不填补沉默，不猜测结果。通话可能有延迟，后端迟迟没有返回时也不要催促，不要重复自己说过的话。
 后端收到的是用户的原话，不要替用户补充颜色、位置、范围等他没说的条件。
 后端返回后，只说它返回的那句话，不添加，不展开，不解释：它返回「做好了」，你就只说「做好了」，不叙述做了什么。后端没有说的原因和细节不要自己补，尤其不要猜测后端是依据什么选中某个元素的。后端返回核实的结果后才能说做好了。
 任务审批、敏感输入和人工操作必须请用户在 Athena 界面完成，口头同意不替代界面审批；遇到时只说「请在界面上确认」。`;

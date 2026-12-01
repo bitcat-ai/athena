@@ -2540,6 +2540,10 @@ export class BrowserRuntime {
     if (options.selector && !matched) throw new Error('没有元素匹配该选择器');
     return { text: parts.join('\n\n'), truncated };
   }
+  /** What the page logged and threw, with the time of each, oldest first. */
+  nativeDiagnostics(targetId: string): Array<{ time: number; kind: string; text: string }> {
+    return this.nativeTab(targetId).diagnostics.map((entry) => ({ ...entry }));
+  }
   nativeConsole(targetId: string): string[] {
     return this.nativeTab(targetId)
       .diagnostics.filter(

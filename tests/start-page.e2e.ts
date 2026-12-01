@@ -162,15 +162,20 @@ try {
   await expect(token).toHaveCount(0);
   checks.push('The headline can be picked as an element');
 
+  // The page's one exercise: 应用标题 does nothing, and the person asks Athena why. The form's
+  // script looks for an element that is not on the page and stops there.
+  const headline = (await find('#headline')).text;
   await click('#title-form button');
-  await expect.poll(pageText).toContain('先写下你想用的标题。');
   await click('#title');
   await expect(page.getByRole('textbox', { name: '网页键盘输入' })).toBeFocused();
   await page.keyboard.type('A new beginning with Athena');
   await click('#title-form button');
-  await expect.poll(pageText).toContain('标题已更新：A new beginning with Athena');
-  await expect.poll(async () => (await find('#headline')).text).toBe('A new beginning with Athena');
-  checks.push('Typing a title and pressing 应用标题 in the pane rewrites the headline');
+  // The time a working form would need, and then some.
+  await page.waitForTimeout(800);
+  const said = await pageText();
+  assert.ok(!said.includes('标题已更新') && !said.includes('先写下你想用的标题。'));
+  assert.equal((await find('#headline')).text, headline);
+  checks.push('应用标题 does nothing, empty or filled: the headline stays and the page says nothing');
 
   assert.deepEqual(errors, []);
   console.log(

@@ -471,9 +471,14 @@ export function BrowserPane({
     } else sendInput(data);
   };
   const key = (event: React.KeyboardEvent<HTMLTextAreaElement>, action: 'down' | 'up') => {
+    // A key the input method has taken is its own to deal with. The key that begins a
+    // composition arrives before the composition has started: all that marks it is the key code
+    // 229. Sent on as a key, it put the first letter of every word typed in pinyin on the page,
+    // ahead of the characters ("y易宝").
     if (
       composing.current ||
       event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229 ||
       event.key === 'Process' ||
       event.key === 'Dead'
     )

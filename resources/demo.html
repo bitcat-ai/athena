@@ -38,7 +38,6 @@
         box-sizing: border-box;
       }
       html {
-        scroll-behavior: smooth;
         -webkit-text-size-adjust: 100%;
       }
       body {
@@ -52,23 +51,34 @@
         background: var(--ink);
         color: var(--paper);
       }
-      a {
-        color: inherit;
-      }
       :focus-visible {
         outline: 2px solid var(--ink);
         outline-offset: 3px;
       }
       h1,
-      h2,
-      h3,
       p,
-      ol,
       figure {
         margin: 0;
       }
+      /* One screen and no more: the cover fills the pane, and there is nothing to scroll to. */
+      html,
+      body {
+        height: 100%;
+        overflow: hidden;
+      }
       .page {
         position: relative;
+        display: flex;
+        flex-direction: column;
+        height: 100svh;
+        overflow: hidden;
+      }
+      main,
+      .cover {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        min-height: 0;
       }
 
       /* Masthead sits on the plate; the wordmark moves onto the paper in the wide layout. */
@@ -109,7 +119,8 @@
       /* Cover: the portrait as an ink plate, the opening lines on paper. */
       .plate {
         position: relative;
-        height: clamp(160px, 40svh, 70vw);
+        flex: 1 1 0;
+        min-height: 96px;
         overflow: hidden;
         background: #000000;
       }
@@ -136,6 +147,7 @@
         pointer-events: none;
       }
       .opening {
+        flex: none;
         padding: 24px var(--gutter) 30px;
       }
       h1 {
@@ -214,117 +226,9 @@
         overflow-wrap: anywhere;
       }
 
-      /* Chapters */
-      .chapter {
-        padding: 52px var(--gutter) 56px;
-        border-top: 1px solid var(--rule);
-      }
-      .chapter-head p {
-        max-width: 32em;
-        margin-top: 10px;
-        color: var(--muted);
-      }
-      h2 {
-        font: 900 clamp(24px, 5.4vw, 34px) / 1.25 var(--serif);
-        letter-spacing: 0.01em;
-        text-wrap: balance;
-      }
-      .ways {
-        margin-top: 12px;
-        padding: 0;
-        list-style: none;
-      }
-      .ways li {
-        display: grid;
-        grid-template-columns: 54px 1fr;
-        padding: 26px 0;
-        border-bottom: 1px solid var(--rule);
-      }
-      .numeral {
-        grid-row: 1 / span 3;
-        font: 900 34px/1 var(--serif);
-      }
-      h3 {
-        font: 600 17px/1.4 var(--sans);
-      }
-      .ways li p {
-        grid-column: 2;
-        margin-top: 6px;
-        color: var(--muted);
-      }
-      .ways li .say {
-        margin-top: 14px;
-        padding-left: 14px;
-        border-left: 2px solid var(--ink);
-        color: var(--ink);
-        font: 16px/1.6 var(--serif);
-      }
-      .aside {
-        max-width: 38em;
-        margin-top: 24px;
-        color: var(--muted);
-      }
-      .answers {
-        margin-top: 28px;
-        border-top: 1px solid var(--rule);
-      }
-      details {
-        border-bottom: 1px solid var(--rule);
-      }
-      summary {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 18px 0;
-        font-weight: 600;
-        font-size: 16px;
-        line-height: 1.5;
-        list-style: none;
-        cursor: pointer;
-      }
-      summary::-webkit-details-marker {
-        display: none;
-      }
-      summary::after {
-        content: '';
-        flex: none;
-        width: 13px;
-        height: 13px;
-        background:
-          linear-gradient(currentColor, currentColor) center / 100% 1.5px no-repeat,
-          linear-gradient(currentColor, currentColor) center / 1.5px 100% no-repeat;
-        transition: transform 0.2s;
-      }
-      details[open] summary::after {
-        transform: rotate(45deg);
-      }
-      details p {
-        max-width: 38em;
-        padding-bottom: 20px;
-        color: var(--muted);
-      }
-      footer {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 22px var(--gutter) 30px;
-        border-top: 1px solid var(--rule);
-        color: var(--faint);
-        font-size: 13px;
-      }
-      footer a {
-        flex: none;
-        text-decoration: none;
-      }
-      footer a:hover {
-        color: var(--ink);
-      }
-
       @media (max-height: 460px) and (max-width: 879px) {
         .plate {
-          height: clamp(112px, 30svh, 70vw);
+          min-height: 64px;
         }
       }
       @media (max-width: 380px) {
@@ -352,11 +256,10 @@
         .cover {
           display: grid;
           grid-template-columns: clamp(46%, calc(var(--gutter) + 620px), 58%) 1fr;
-          height: clamp(540px, 88svh, 820px);
         }
         .plate {
           order: 2;
-          height: auto;
+          min-height: 0;
         }
         .plate img {
           object-position: 58% 46%;
@@ -384,47 +287,9 @@
         .try {
           margin-top: 30px;
         }
-        .chapter {
-          padding-top: 84px;
-          padding-bottom: 88px;
-        }
-        h2 {
-          font-size: 38px;
-        }
-        .ways {
-          display: grid;
-          grid-template-columns: repeat(3, 1fr);
-          gap: 48px;
-          margin-top: 44px;
-          border-top: 1px solid var(--rule);
-        }
-        .ways li {
-          display: block;
-          padding: 30px 0 0;
-          border-bottom: 0;
-        }
-        .numeral {
-          display: block;
-          margin-bottom: 22px;
-          font-size: 44px;
-        }
-        .aside {
-          margin-top: 48px;
-        }
-        .faq {
-          display: grid;
-          grid-template-columns: 5fr 7fr;
-          gap: 72px;
-        }
-        .answers {
-          margin-top: 6px;
-        }
       }
 
       @media (prefers-reduced-motion: reduce) {
-        html {
-          scroll-behavior: auto;
-        }
         .plate img {
           animation: none;
         }
@@ -437,7 +302,7 @@
   <body id="top">
     <div class="page">
       <header class="masthead">
-        <a class="wordmark" href="#top">Athena</a>
+        <span class="wordmark">Athena</span>
         <button id="theme" type="button" aria-label="切换页面外观">深色</button>
       </header>
       <main>
@@ -474,62 +339,7 @@
             </div>
           </div>
         </section>
-        <section class="chapter" id="possibilities" aria-labelledby="possibilities-title">
-          <div class="chapter-head">
-            <h2 id="possibilities-title">在这一页上，试三件事。</h2>
-            <p>这张网页就是用来练手的。下面每一句，现在就可以对 Athena 说。</p>
-          </div>
-          <ol class="ways">
-            <li>
-              <span class="numeral" aria-hidden="true">一</span>
-              <h3>你指，Athena 改</h3>
-              <p>点击「选取元素」，选中页面顶部的大标题，再说出想怎么改。</p>
-              <p class="say">“把这行字换成更有力的说法。”</p>
-            </li>
-            <li>
-              <span class="numeral" aria-hidden="true">二</span>
-              <h3>Athena 改，你看着</h3>
-              <p>不用选任何东西，直接说想要的样子。改动就发生在你眼前，不满意可以撤销。</p>
-              <p class="say">“把这一页改成报纸头版的风格。”</p>
-            </li>
-            <li>
-              <span class="numeral" aria-hidden="true">三</span>
-              <h3>Athena 指，你来做</h3>
-              <p>想自己动手时，让 Athena 带着你走：它标出每一步该点哪里、填什么，操作由你完成。</p>
-              <p class="say">“带我给这一页换个标题，我自己来操作。”</p>
-            </li>
-          </ol>
-          <p class="aside">
-            不动网页也可以。直接说“帮我把这个想法，做成一个可以运行的小应用”，或者“我有一个还没想清楚的想法，陪我一起梳理一下”。
-          </p>
-        </section>
-        <section class="chapter faq" aria-labelledby="guide-title">
-          <div class="chapter-head">
-            <h2 id="guide-title">按你的节奏，<br />慢慢熟悉。</h2>
-            <p>从左侧开始对话，在右侧一起看网页。需要你决定的地方，Athena 会停下来等你。</p>
-          </div>
-          <div class="answers">
-            <details>
-              <summary>可以先不选文件夹吗？</summary>
-              <p>可以。直接开始对话或浏览网页，之后再从侧栏选择项目文件夹。</p>
-            </details>
-            <details>
-              <summary>这里用的是哪个 Agent？</summary>
-              <p>
-                使用你在准备过程中选择的本机 Agent。新对话可以选择其他已支持的
-                Agent，已有对话保留原来的连接。需要 Agent 操作网页时，请新建 Codex 对话。
-              </p>
-            </details>
-            <details>
-              <summary>我可以随时接手吗？</summary>
-              <p>
-                可以直接操作右侧网页，也可以停止当前任务。Athena 会核对页面的最新状态，再继续工作。
-              </p>
-            </details>
-          </div>
-        </section>
       </main>
-      <footer><span>Athena · 想法，从这里开始。</span><a href="#top">回到顶部 ↑</a></footer>
     </div>
     <script>
       const root = document.documentElement;
@@ -541,17 +351,33 @@
       };
       applyTheme(matchMedia('(prefers-color-scheme: dark)').matches);
       theme.addEventListener('click', () => applyTheme(root.dataset.theme !== 'dark'));
-      document.getElementById('title-form').addEventListener('submit', (event) => {
+      // The page's one exercise: 应用标题 does nothing, and Athena is asked why. The fault is
+      // deliberate and must stay. The headline's id is "headline"; the form asks for "heading",
+      // and the lookup throws before anything is shown. Each press leaves an error in the console
+      // that names what is missing, and no trace on the page. With an element whose id is
+      // "heading" on the page, the form works.
+      function element(id) {
+        const found = document.getElementById(id);
+        if (!found) throw new Error('页面上没有 id 为 ' + id + ' 的元素');
+        return found;
+      }
+      element('title-form').addEventListener('submit', function applyTitle(event) {
         event.preventDefault();
-        const input = document.getElementById('title');
+        const heading = element('heading');
+        const input = element('title');
+        const status = element('status');
         const value = input.value.trim();
         if (!value) {
-          document.getElementById('status').textContent = '先写下你想用的标题。';
+          status.textContent = '先写下你想用的标题。';
           input.focus();
           return;
         }
-        document.getElementById('headline').textContent = value;
-        document.getElementById('status').textContent = '标题已更新：' + value;
+        if (value === heading.textContent.trim()) {
+          status.textContent = '标题没有变化。';
+          return;
+        }
+        heading.textContent = value;
+        status.textContent = '标题已更新：' + value;
       });
     </script>
   </body>

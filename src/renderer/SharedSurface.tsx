@@ -105,7 +105,13 @@ export function SharedSurface({
     });
   };
   const key = (e: React.KeyboardEvent<HTMLTextAreaElement>, action: 'down' | 'up') => {
-    if (composing.current || e.nativeEvent.isComposing || ['Process', 'Dead'].includes(e.key))
+    // The key that begins a composition arrives before it has started; 229 is what marks it.
+    if (
+      composing.current ||
+      e.nativeEvent.isComposing ||
+      e.nativeEvent.keyCode === 229 ||
+      ['Process', 'Dead'].includes(e.key)
+    )
       return;
     if ((e.metaKey || e.ctrlKey) && ['v', 'l', 't', 'w'].includes(e.key.toLowerCase())) return;
     e.preventDefault();
