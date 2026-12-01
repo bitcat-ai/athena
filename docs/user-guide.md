@@ -20,7 +20,7 @@ Athena 把本机 Agent 任务和网页工作区放在同一个 Mac 应用中。�
 
 安装和登录方式见 [Codex CLI 官方说明](https://learn.chatgpt.com/docs/codex/cli#getting-started) 与 [登录命令](https://learn.chatgpt.com/docs/developer-commands#codex-login)。模型请求使用你的 CLI 账户；Athena 不要求把 Codex 密钥粘贴到界面。
 
-网页功能使用本机已安装的 Google Chrome，可在「设置」中改选其他位置的 Chrome。网页执行器是固定版本的 agent-browser：首次启动网页功能时从官方发布下载并校验 SHA-256，校验不通过不会运行。源码开发可先执行 `npm run setup:agent-browser` 准备开发副本；脚本不启动任何进程，也不写入系统 Applications。组成与边界见 [网页执行器](web-executor.md)。
+网页功能使用本机已安装的 Google Chrome，可在「设置」中改选其他位置的 Chrome。macOS Release 已包含校验并签名的 agent-browser 网页执行器。缺少随包副本时才从官方发布下载并校验 SHA-256。源码开发可先执行 `npm run setup:agent-browser` 准备开发副本；脚本不启动任何进程，也不写入系统 Applications。组成与边界见 [网页执行器](web-executor.md)。
 
 安装 Chrome 后，回到 Athena 即可。Athena 在启动、切回窗口、唤醒和任务开始前复查安装，运行期间也会每 15 秒检查一次。原路径失效时会查找常用目录、macOS 注册应用和 Spotlight 索引。基础配置完成后会在空闲时自动连接，正在执行的任务和共享保留原有状态。首次配置选过「以后再说」也可以随后接入。如果「设置 → 浏览器」提示「已安装，未连接」或「网页工具未连接」，点击「重新连接」。Chrome 和网页执行器都就绪后会显示「已连接」。如果 Chrome 位于未被发现的自定义目录，点击「选择 Chrome」指定位置。
 

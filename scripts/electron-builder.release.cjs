@@ -11,6 +11,7 @@ if (!process.env.APPLE_KEYCHAIN_PROFILE) {
 module.exports = {
   ...signed,
   directories: { ...signed.directories, output: 'release/v${version}/notarized' },
+  extraResources: [{ from: '.runtime/bundled-agent-browser/agent-browser-darwin-arm64', to: 'agent-browser/agent-browser-darwin-arm64' }],
   mac: { ...signed.mac, notarize: true },
   dmg: { sign: true },
 };
