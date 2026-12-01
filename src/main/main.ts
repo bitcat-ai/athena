@@ -499,8 +499,8 @@ function toolsFor(conversation: Pick<Conversation, 'agent'>) {
     ...browserTools,
   ];
 }
-function assertTaskEnvironment() {
-  if (onboarding?.getState().requiresSetup && onboarding.getState().workspace.status !== 'ready')
+function assertTaskEnvironment(usesLocalWorkspace = true) {
+  if (usesLocalWorkspace && onboarding?.getState().requiresSetup && onboarding.getState().workspace.status !== 'ready')
     throw new Error('请先确认可访问的工作目录');
   if (onboarding?.changingEnvironment)
     throw new Error('运行环境正在准备，请等待完成或取消这次准备');
@@ -3033,7 +3033,7 @@ async function invoke(action: string, payload: unknown) {
       return sandboxes.instances(true);
     }
     if (action === 'sandbox:instance/create') {
-      assertTaskEnvironment();
+      assertTaskEnvironment(data.template === undefined);
       return sandboxes.create(data.name, data.runtime, data.template);
     }
     if (action.startsWith('sandbox:instance/')) {
@@ -3048,7 +3048,7 @@ async function invoke(action: string, payload: unknown) {
         return true;
       }
       if (action === 'sandbox:instance/start') {
-        assertTaskEnvironment();
+        assertTaskEnvironment(instance.provider !== 'coder');
         return sandboxes.start(instance.id);
       }
       if (sandboxInTask(instance))
@@ -3076,7 +3076,7 @@ async function invoke(action: string, payload: unknown) {
       return true;
     }
     if (action === 'sandbox:connect') {
-      assertTaskEnvironment();
+      assertTaskEnvironment(described.provider !== 'coder');
       if (active || startingTurn) throw new Error('请等待当前任务结束后连接其他沙箱');
       sandboxPip.open({
         conversationId: conversation.id,

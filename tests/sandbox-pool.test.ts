@@ -557,6 +557,8 @@ test('the first Coder connection creates one personal workspace on the chosen te
     await Promise.all([pool.createPersonalCoder('Node 工作区'), pool.createPersonalCoder('Node 工作区')]);
     const [item] = (await pool.instances()).instances;
     assert.equal(item.name, '个人沙箱');
+    assert.equal(pool.describe(item.id)?.provider, 'coder');
+    assert.equal(pool.describe('frontend')?.provider, 'docker');
     assert.equal(item.provider, 'coder');
     assert.equal(item.template, 'Node 工作区');
     await pool.start(item.id);

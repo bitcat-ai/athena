@@ -400,10 +400,10 @@ export class SandboxPool {
   /** Name and environment of what a conversation calls `key` (see `sandboxKey`). */
   describe(key: string) {
     const bound = this.bound.get(key);
-    if (bound) return { name: bound.name, runtime: bound.runtime };
+    if (bound) return { name: bound.name, runtime: bound.runtime, provider: 'coder' as const };
     const record = this.records.get(key);
-    if (record?.origin === 'user') return { name: record.name, runtime: record.runtime };
-    return isTarget(key) ? { name: sandboxNames[key], runtime: key } : undefined;
+    if (record?.origin === 'user') return { name: record.name, runtime: record.runtime, provider: record.provider ?? 'docker' };
+    return isTarget(key) ? { name: sandboxNames[key], runtime: key, provider: 'docker' as const } : undefined;
   }
   private update(target: SandboxTarget, update: LocalSandboxUpdate) {
     // The user's instances run under their own id; an agent's under its conversation's.

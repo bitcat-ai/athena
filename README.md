@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <sub>macOS · Apple Silicon · v0.13.1</sub>
+  <sub>macOS · Apple Silicon · v0.13.2</sub>
 </p>
 
 <p align="center">
@@ -106,9 +106,9 @@
 
 ### 安装包
 
-下载 **[Athena 0.13.1](https://github.com/bitcat-ai/athena/releases/tag/v0.13.1)**（[DMG](https://github.com/bitcat-ai/athena/releases/download/v0.13.1/Athena-0.13.1-mac-arm64.dmg) · [ZIP](https://github.com/bitcat-ai/athena/releases/download/v0.13.1/Athena-0.13.1-mac-arm64.zip) · [SHA-256 校验](https://github.com/bitcat-ai/athena/releases/download/v0.13.1/SHA256SUMS.txt) · [全部版本](https://github.com/bitcat-ai/athena/releases)），打开 DMG 后把 Athena 拖入「应用程序」。安装包包含本页介绍的全部能力，已完成 Developer ID 签名和 Apple 公证，尚无自动更新。
+下载 **[Athena 0.13.2](https://github.com/bitcat-ai/athena/releases/tag/v0.13.2)**（[DMG](https://github.com/bitcat-ai/athena/releases/download/v0.13.2/Athena-0.13.2-mac-arm64.dmg) · [ZIP](https://github.com/bitcat-ai/athena/releases/download/v0.13.2/Athena-0.13.2-mac-arm64.zip) · [SHA-256 校验](https://github.com/bitcat-ai/athena/releases/download/v0.13.2/SHA256SUMS.txt) · [全部版本](https://github.com/bitcat-ai/athena/releases)），打开 DMG 后把 Athena 拖入「应用程序」。安装包包含本页介绍的全部能力，已完成 Developer ID 签名和 Apple 公证，尚无自动更新。
 
-使用远程沙箱时，在「设置 → 沙箱」确认部署地址，输入自己的 Coder Token。首次连接会创建个人工作区。使用内网部署需要接入对应网络或 VPN。Live 语音的 OpenAI API Key 在「设置 → 语音」单独填写。
+只使用远程沙箱时，首次打开可点「跳过设置」。在「设置 → 沙箱」确认部署地址，输入自己的 Coder Token。首次连接会创建个人工作区。使用内网部署需要接入对应网络或 VPN。Live 语音的 OpenAI API Key 在「设置 → 语音」单独填写。
 
 需要 macOS（Apple Silicon）、Google Chrome，以及一个已登录的本机 Agent CLI（如 Codex）。启动后，右侧浏览器默认打开 Athena 的起始页。可以直接切换深浅外观，也可以填入标题、点击「应用标题」，问 Athena 为什么按钮没有反应。
 
