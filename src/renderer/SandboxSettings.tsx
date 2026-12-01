@@ -15,6 +15,7 @@ import {
 import './sandbox-settings.css';
 
 const MINUTE = 60_000;
+const defaultCoderOrigin = (import.meta.env.VITE_ATHENA_CODER_URL ?? '').trim();
 const statusLabel: Record<SandboxInstanceView['status'], string> = {
   starting: '启动中',
   running: '运行中',
@@ -50,7 +51,7 @@ export function SandboxSettings({ conversations }: { conversations: Map<string, 
   const [error, setError] = useState('');
   const [name, setName] = useState('');
   const [choice, setChoice] = useState('');
-  const [address, setAddress] = useState('');
+  const [address, setAddress] = useState(defaultCoderOrigin);
   const [token, setToken] = useState('');
   const [now, setNow] = useState(Date.now());
   const showError = (error: unknown) =>
@@ -131,10 +132,13 @@ export function SandboxSettings({ conversations }: { conversations: Map<string, 
     void run('sandbox:coder/connect', {
       origin: coder?.connected ? coder.origin : address,
       token,
+      createPersonal: !coder?.connected,
+      preferredTemplate:
+        address.trim() === defaultCoderOrigin ? import.meta.env.VITE_ATHENA_CODER_TEMPLATE : undefined,
     }).then((connected) => {
       if (!connected) return;
       setToken('');
-      setAddress('');
+      setAddress(defaultCoderOrigin);
     });
   };
   const source = (instance: SandboxInstanceView) =>
@@ -190,6 +194,87 @@ export function SandboxSettings({ conversations }: { conversations: Map<string, 
           <Icon icon={RefreshCwIcon} size={16} />
         </ActionButton>
       </div>
+      {coder && (
+        <section className="sandbox-coder" aria-label="Coder">
+          <h4 className="settings-subheading">远程 Coder 沙箱</h4>
+          <p className="settings-card-caption">
+            输入部署地址和你的 Coder Token。首次连接会用默认模板创建个人沙箱。部署有多个模板且未指定默认模板时，可在下方选择。Token 加密保存在这台 Mac 上。
+          </p>
+          {coder.connected && (
+            <div className="settings-value-row">
+              <span>
+                已连接 {coder.origin} · {coder.username}
+                {coder.insecure ? ' · HTTP 未加密' : ''}
+              </span>
+              <ActionButton
+                className="sandbox-remove"
+                isDisabled={Boolean(pending)}
+                onPress={() => {
+                  if (confirming !== 'coder') return setConfirming('coder');
+                  setConfirming('');
+                  void run('sandbox:coder/disconnect');
+                }}
+              >
+                {pending === 'sandbox:coder/disconnect'
+                  ? '断开中…'
+                  : confirming === 'coder'
+                    ? '确认断开'
+                    : '断开'}
+              </ActionButton>
+            </div>
+          )}
+          {confirming === 'coder' && coderCount > 0 && (
+            <p role="status" className="integration-notice">
+              断开后，{coderCount} 个 Coder 沙箱从列表移除，运行中的会停止；它们的工作区留在 Coder
+              上，之后需在 Coder 中删除。
+            </p>
+          )}
+          {(!coder.connected || !coder.available) && (
+            <form
+              className="sandbox-coder-connect"
+              onSubmit={(event) => {
+                event.preventDefault();
+                connect();
+              }}
+            >
+              {!coder.connected && (
+                <Input
+                  aria-label="Coder 地址"
+                  placeholder="Coder 地址，例如 https://coder.example.com"
+                  maxLength={300}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={address}
+                  onChange={(event) => setAddress(event.target.value)}
+                />
+              )}
+              <Input
+                aria-label="Coder 令牌"
+                type="password"
+                placeholder={coder.connected ? '新的 Coder Token' : 'Coder Token'}
+                maxLength={500}
+                spellCheck={false}
+                autoComplete="off"
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+              />
+              <ActionButton
+                type="submit"
+                variant={coder.connected ? 'secondary' : 'primary'}
+                isDisabled={
+                  !token.trim() || (!coder.connected && !address.trim()) || Boolean(pending)
+                }
+              >
+                {pending === 'sandbox:coder/connect'
+                  ? '连接中…'
+                  : coder.connected
+                    ? '更新令牌'
+                    : '连接'}
+              </ActionButton>
+            </form>
+          )}
+        </section>
+      )}
       <form
         className="sandbox-create"
         onSubmit={(event) => {
@@ -346,87 +431,6 @@ export function SandboxSettings({ conversations }: { conversations: Map<string, 
           );
         })}
       </ul>
-      {coder && (
-        <section className="sandbox-coder" aria-label="Coder">
-          <h4 className="settings-subheading">Coder</h4>
-          <p className="settings-card-caption">
-            连接后可以按 Coder 模板新建沙箱，它运行在 Coder 的工作区里，回收规则同样适用。模板里需要带
-            Node.js。这台 Mac 没有 Coder CLI 时，Athena 会从所连的部署下载一份自用。令牌加密保存在本机。
-          </p>
-          {coder.connected && (
-            <div className="settings-value-row">
-              <span>
-                已连接 {coder.origin} · {coder.username}
-                {coder.insecure ? ' · HTTP 未加密' : ''}
-              </span>
-              <ActionButton
-                className="sandbox-remove"
-                isDisabled={Boolean(pending)}
-                onPress={() => {
-                  if (confirming !== 'coder') return setConfirming('coder');
-                  setConfirming('');
-                  void run('sandbox:coder/disconnect');
-                }}
-              >
-                {pending === 'sandbox:coder/disconnect'
-                  ? '断开中…'
-                  : confirming === 'coder'
-                    ? '确认断开'
-                    : '断开'}
-              </ActionButton>
-            </div>
-          )}
-          {confirming === 'coder' && coderCount > 0 && (
-            <p role="status" className="integration-notice">
-              断开后，{coderCount} 个 Coder 沙箱从列表移除，运行中的会停止；它们的工作区留在 Coder
-              上，之后需在 Coder 中删除。
-            </p>
-          )}
-          {(!coder.connected || !coder.available) && (
-            <form
-              className="sandbox-coder-connect"
-              onSubmit={(event) => {
-                event.preventDefault();
-                connect();
-              }}
-            >
-              {!coder.connected && (
-                <Input
-                  aria-label="Coder 地址"
-                  placeholder="Coder 地址，例如 https://coder.example.com"
-                  maxLength={300}
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={address}
-                  onChange={(event) => setAddress(event.target.value)}
-                />
-              )}
-              <Input
-                aria-label="Coder 令牌"
-                type="password"
-                placeholder={coder.connected ? '新的令牌' : '令牌'}
-                maxLength={500}
-                autoComplete="off"
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
-              />
-              <ActionButton
-                type="submit"
-                variant={coder.connected ? 'secondary' : 'primary'}
-                isDisabled={
-                  !token.trim() || (!coder.connected && !address.trim()) || Boolean(pending)
-                }
-              >
-                {pending === 'sandbox:coder/connect'
-                  ? '连接中…'
-                  : coder.connected
-                    ? '更新令牌'
-                    : '连接'}
-              </ActionButton>
-            </form>
-          )}
-        </section>
-      )}
       {state && (
         <section className="sandbox-policy" aria-label="回收规则">
           <h4 className="settings-subheading">回收规则</h4>

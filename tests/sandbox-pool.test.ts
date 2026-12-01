@@ -546,6 +546,29 @@ test('nothing is recycled or forgotten while Docker does not answer', async () =
   }
 });
 
+test('the first Coder connection creates one personal workspace on the chosen template', async () => {
+  const w = await world();
+  const pool = w.pool();
+  try {
+    w.coder.templates.push({ id: 'tpl-other', name: 'Other' });
+    await pool.load();
+    await pool.reconcile();
+    assert.equal((await pool.createPersonalCoder()).instances.length, 0);
+    await Promise.all([pool.createPersonalCoder('Node 工作区'), pool.createPersonalCoder('Node 工作区')]);
+    const [item] = (await pool.instances()).instances;
+    assert.equal(item.name, '个人沙箱');
+    assert.equal(item.provider, 'coder');
+    assert.equal(item.template, 'Node 工作区');
+    await pool.start(item.id);
+    assert.equal((await pool.createPersonalCoder('Other')).instances.length, 1);
+    assert.equal(w.coder.workspaces.size, 1);
+    assert.equal(w.containers.size, 0);
+  } finally {
+    await pool.dispose();
+    await rm(w.directory, { recursive: true, force: true });
+  }
+});
+
 test('a user creates sandboxes on Coder beside local ones, and they share the running limit', async () => {
   const w = await world();
   const pool = w.pool();

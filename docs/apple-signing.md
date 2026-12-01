@@ -20,6 +20,8 @@ security find-identity -v -p codesigning
 
 签名配置要求证书可用，不能静默跳过签名。多个证书时，可设置 `CSC_NAME` 为目标证书名称中的组织名称及 Team ID（不含 `Developer ID Application:` 前缀）。系统若弹出钥匙串授权，需用户本人核对并输入本机密码；不要关闭签名检查或重建钥匙串来绕过。
 
+定向发行时，构建环境可设置 `VITE_ATHENA_CODER_URL`（预填部署地址）与 `VITE_ATHENA_CODER_TEMPLATE`（模板的显示名称）。两项都能从安装包中读取。用户在应用里确认地址并输入自己的 Token。发行配置只填写地址与模板名称。
+
 ## 公证凭据
 
 在本机终端交互式保存 Apple 公证凭据：

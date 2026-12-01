@@ -3012,12 +3012,15 @@ async function invoke(action: string, payload: unknown) {
     if (action === 'sandbox:instances') return sandboxes.instances(true);
     if (action === 'sandbox:policy') return sandboxes.setPolicy(data.policy);
     if (action === 'sandbox:coder/connect') {
+      const firstConnection = !coder.connection().connected;
       await coder.connect(data.origin, data.token);
       // Fetched now, while the user is still on the page, so the first sandbox does not wait for it.
       const connected = coder.connection().origin;
       if (connected) void coderCommand?.(connected).catch(() => {});
       coderRestored = true;
       await sandboxes.reconcile();
+      if (firstConnection && data.createPersonal === true)
+        return sandboxes.createPersonalCoder(data.preferredTemplate);
       return sandboxes.instances();
     }
     if (action === 'sandbox:coder/disconnect') {

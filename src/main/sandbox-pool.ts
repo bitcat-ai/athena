@@ -750,6 +750,25 @@ export class SandboxPool {
       runtime = 'default';
     }
     if (!isTarget(runtime)) throw new Error('未知的沙箱环境');
+    return this.createInstance(title, runtime, coder);
+  }
+  async createPersonalCoder(preferredTemplate?: unknown) {
+    const records = [...this.records.values()].filter((record) => record.origin === 'user');
+    if (
+      !this.connection().connected ||
+      !this.coder.available ||
+      records.some((record) => record.provider === 'coder')
+    )
+      return this.snapshot();
+    const templates = this.coder.templates;
+    const template = templates.find((item) => item.name === preferredTemplate)
+      ?? (templates.length === 1 ? templates[0] : undefined);
+    if (!template) return this.snapshot();
+    let name = '个人沙箱';
+    for (let i = 2; records.some((record) => record.name === name); i++) name = `个人沙箱 ${i}`;
+    return this.createInstance(name, 'default', template);
+  }
+  private async createInstance(title: string, runtime: SandboxTarget, coder?: CoderTemplateView) {
     const users = [...this.records.values()].filter((record) => record.origin === 'user');
     if (users.some((record) => record.name.toLowerCase() === title.toLowerCase()))
       throw new Error(`已有名为「${title}」的沙箱`);

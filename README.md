@@ -108,6 +108,8 @@
 
 下载 **[Athena 0.13.1](https://github.com/bitcat-ai/athena/releases/tag/v0.13.1)**（[DMG](https://github.com/bitcat-ai/athena/releases/download/v0.13.1/Athena-0.13.1-mac-arm64.dmg) · [ZIP](https://github.com/bitcat-ai/athena/releases/download/v0.13.1/Athena-0.13.1-mac-arm64.zip) · [SHA-256 校验](https://github.com/bitcat-ai/athena/releases/download/v0.13.1/SHA256SUMS.txt) · [全部版本](https://github.com/bitcat-ai/athena/releases)），打开 DMG 后把 Athena 拖入「应用程序」。安装包包含本页介绍的全部能力，已完成 Developer ID 签名和 Apple 公证，尚无自动更新。
 
+使用远程沙箱时，在「设置 → 沙箱」确认部署地址，输入自己的 Coder Token。首次连接会创建个人工作区。使用内网部署需要接入对应网络或 VPN。Live 语音的 OpenAI API Key 在「设置 → 语音」单独填写。
+
 需要 macOS（Apple Silicon）、Google Chrome，以及一个已登录的本机 Agent CLI（如 Codex）。启动后，右侧浏览器默认打开 Athena 的起始页。可以直接切换深浅外观，也可以填入标题、点击「应用标题」，问 Athena 为什么按钮没有反应。
 
 ### 从源码运行
@@ -134,7 +136,7 @@ npm run dev
 ## 使用之前
 
 - **按 CLI 的实际能力执行任务。** 模型请求使用对应账户的配额或计费。当前源码的网页工具支持 Codex、Claude、Pi、OpenCode 和 Kimi。输入栏可选择图片与工作区文件，也可打开所选 CLI 的独立原生会话。各运行时和发行版的验证范围见 [CLI 验收矩阵](docs/mainstream-cli-support.md)。
-- **网页功能需要本机的 Google Chrome。** Athena 使用独立的浏览器数据，不读取日常浏览器配置，也不替你下载或安装浏览器。网页执行器是固定版本的 agent-browser，首次使用时从官方发布下载并校验。
+- **网页功能需要本机的 Google Chrome。** Athena 使用独立的浏览器数据，不读取日常浏览器配置，也不替你下载或安装浏览器。macOS Release 已随包提供校验并签名的 agent-browser 网页执行器。
 - **费用展示为 API 等价估算。** 它不代表订阅实际扣费；未知或不完整的用量会保留其状态。
 - **数据留在本机。** 设置、对话、录制和记忆保存在本机的应用数据目录，飞书凭据经系统密钥存储加密。详见 [数据与凭据](docs/user-guide.md#数据与凭据)。
 
