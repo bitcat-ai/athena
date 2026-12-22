@@ -48,6 +48,7 @@ import {
   Link02Icon,
   Loading02Icon,
   MessageSquareIcon,
+  KeyboardIcon,
   Mic01Icon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
@@ -65,6 +66,8 @@ import {
 } from '@hugeicons-pro/core-stroke-rounded';
 import { BrowserPane } from './BrowserPane';
 import { LiveVoiceSurface } from './LiveVoiceSurface';
+import { LiveTextBar } from './LiveTextBar';
+import type { LivePage } from './live-voice-client';
 import { VoiceSettings } from './VoiceSettings';
 import { SandboxPip } from './SandboxPip';
 import type { SandboxPipState } from '../shared/sandbox';
@@ -73,6 +76,7 @@ import { AssistantTurn } from './AssistantTurn';
 import { PhaseGlyph } from './PhaseGlyph';
 import { ModelPicker } from './ModelPicker';
 import { ChoiceSelect } from './ChoiceSelect';
+import { codexApprovalMode, codexHostScope } from '../shared/codex-approval';
 import { effortName } from './ReasoningSlider';
 import { LearningPanel } from './LearningPanel';
 import { McpSettings, SkillsSettings } from './LocalIntegrations';
@@ -415,6 +419,8 @@ export default function App() {
   }, [unsentDevDraft]);
   const [sidebar, setSidebar] = useState(true);
   const [browserVisible, setBrowserVisible] = useState(false);
+  const [liveTextId, setLiveTextId] = useState<string>();
+  const [liveDrafts, setLiveDrafts] = useState<Record<string, string>>({});
   const [voiceConversationId, setVoiceConversationId] = useState<string>();
   const [voiceInCall, setVoiceInCall] = useState(false);
   const [voiceReview, setVoiceReview] = useState(false);
@@ -436,6 +442,7 @@ export default function App() {
   const [toast, setToast] = useState<AppToastMessage>();
   const [refreshing, setRefreshing] = useState(false);
   const [savingDefaultAgent, setSavingDefaultAgent] = useState(false);
+  const [savingPermissions, setSavingPermissions] = useState(false);
   const [switchingAgent, setSwitchingAgent] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [retryingBrowser, setRetryingBrowser] = useState(false);
@@ -452,6 +459,7 @@ export default function App() {
   const scroll = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const lastFrame = useRef<BrowserFrame | undefined>(undefined);
+  const [voicePage, setVoicePage] = useState<LivePage>();
   const activeBrowserTab = useRef<string | undefined>(undefined);
   const workspaceConversations = conversations.filter(
     (item) => !item.workspace || item.workspace === settings.workspace,
@@ -751,7 +759,23 @@ export default function App() {
     !archived && !onboardingVisible && (!voiceElsewhere || voiceInCall));
   const voiceMode = !voiceVisible ? undefined : voiceElsewhere || voiceReview || conversationRequests.length ? 'compact'
     : browserVisible ? 'browser' : 'chat';
-  const sidebarShown = sidebar && voiceMode !== 'browser';
+  const loginRequest = conversationRequests.length === 1 && conversationRequests[0].kind === 'approval' &&
+    conversationRequests[0].request.action === 'browser-help' && conversationRequests[0].request.loginCheck
+      ? conversationRequests[0] : undefined;
+  const liveTyping = Boolean(liveTextId && liveTextId === conversationId && browserVisible &&
+    !voiceVisible && !archived && !voiceElsewhere && !onboardingVisible && (!conversationRequests.length || loginRequest));
+  const fullBrowser = liveTyping || voiceMode === 'browser';
+  const sidebarShown = sidebar && !fullBrowser;
+  const liveDraft = liveDrafts[draftKey] ?? '';
+  useEffect(() => {
+    if (!liveTyping) {
+      setLiveTextId(undefined);
+      return;
+    }
+    return () => {
+      void window.workbench.invoke('live-text:leave', { id: conversationId }).catch(() => {});
+    };
+  }, [liveTyping, conversationId, browser.activeTabId]);
   useEffect(() => {
     if (voiceConversationId && (voiceConversationId !== conversationId || archived ||
       onboardingVisible || (!voiceInCall && (showUsage || (settingsTab && settingsTab !== 'voice'))))) {
@@ -846,6 +870,9 @@ export default function App() {
   const currentConnection =
     codexConnection.conversationId === conversationId ? codexConnection : undefined;
   const agentStatus = sessionLabel(currentAgent, currentConnection);
+  const approvalMode = codexApprovalMode(settings);
+  const permissions = currentConnection?.permissions;
+  const hostScope = codexHostScope(permissions);
   const latestAssistant = messages.findLast((message) => message.role === 'assistant');
   const executionModel =
     latestAssistant?.model?.source !== 'unconfirmed' ? latestAssistant?.model : undefined;
@@ -1032,6 +1059,8 @@ export default function App() {
         )
           setBrowserVisible(true);
         if (agentEvent.type === 'approval' || agentEvent.type === 'user-input') {
+          if (agentEvent.type === 'approval' && agentEvent.request.loginCheck &&
+              event.conversationId === viewedConversation.current.id) setBrowserVisible(true);
           const pending: PendingAgentRequest =
             agentEvent.type === 'approval'
               ? {
@@ -1306,18 +1335,24 @@ export default function App() {
         : ['请在当前项目源码中定位 ', ' ，先说明对应组件和可修改的位置。'],
     );
   };
-  const enterLive = async () => {
+  const enterLive = async (typed = false) => {
     if (openingVoice.current || archived || setupRequired) return;
     const input = composer.current;
     const panel = isHome && input?.closest('.chat-panel')?.getBoundingClientRect();
     homeVoiceTop.current = panel && panel.height && input
       ? (input.getBoundingClientRect().top - panel.top) / panel.height * 100
       : undefined;
-    if (conversationId) {
-      setVoiceReview(false);
-      setVoiceConversationId(conversationId);
-      return;
-    }
+    const enter = (id: string) => {
+      if (typed) {
+        setInspectorOpen(false);
+        setBrowserVisible(true);
+        setLiveTextId(id);
+      } else {
+        setVoiceReview(false);
+        setVoiceConversationId(id);
+      }
+    };
+    if (conversationId) return enter(conversationId);
     openingVoice.current = true;
     try {
       const item = await action<Conversation>('conversation:new');
@@ -1332,11 +1367,48 @@ export default function App() {
         return next;
       });
       setConversationId(item.id);
-      setVoiceReview(false);
-      setVoiceConversationId(item.id);
+      enter(item.id);
     } finally {
       openingVoice.current = false;
     }
+  };
+  const sendLiveText = async () => {
+    if (!liveTyping || (busy && !loginRequest) || sending.current || !liveDraft.trim()) return;
+    if (loginRequest) {
+      sending.current = true;
+      try {
+        if (await action<boolean>('agent:login-reply', {
+          id: loginRequest.request.id, conversationId, messageId: loginRequest.messageId, text: liveDraft.trim(),
+        })) {
+          setLiveDrafts(previous => previous[draftKey] === liveDraft ? { ...previous, [draftKey]: '' } : previous);
+        }
+      } finally {
+        sending.current = false;
+      }
+      return;
+    }
+    if (!voicePage?.current()) {
+      showToast('请等待当前网页就绪，或先结束共享与录制', true);
+      return;
+    }
+    sending.current = true;
+    try {
+      const result = await action<{ conversationId: string }>('conversation:send', {
+        id: conversationId,
+        text: liveDraft.trim(),
+        livePage: { tabId: voicePage.tabId, epoch: browser.viewport?.epoch, url: browser.url },
+      });
+      if (result?.conversationId) {
+        setLiveDrafts(previous => previous[draftKey] === liveDraft ? { ...previous, [draftKey]: '' } : previous);
+        stickToBottom.current = true;
+      }
+    } finally {
+      sending.current = false;
+    }
+  };
+  const leaveLiveText = () => {
+    setLiveTextId(undefined);
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-live-text-entry]')?.focus());
   };
   const leaveLive = useCallback(() => {
     setVoiceConversationId(undefined);
@@ -1396,7 +1468,7 @@ export default function App() {
       }
       if (event.key === 'b') {
         event.preventDefault();
-        if (voiceMode !== 'browser') setSidebar((value) => !value);
+        if (!fullBrowser) setSidebar((value) => !value);
       }
       if (event.key === 'l') {
         event.preventDefault();
@@ -1414,7 +1486,7 @@ export default function App() {
   }, [
     newConversation,
     action,
-    voiceMode,
+    fullBrowser,
     browserVisible,
     browser.activeTabId,
     workbenchMounted,
@@ -1461,6 +1533,7 @@ export default function App() {
     const result = await action<{ conversationId: string; queued?: string }>('conversation:send', {
       id: conversationId,
       ...submission,
+      browserPage: browserVisible ? { tabId: browser.activeTabId, url: browser.url } : undefined,
       images: images.length ? parseImages(images) : undefined,
       ...(files.length ? { files, workspace: settings.workspace } : {}),
       context: mentions.length ? `当前页面：${pageSource(browser.url)}` : undefined,
@@ -2054,6 +2127,54 @@ export default function App() {
                       )}
                     </div>
                   )}
+                  {currentAgentId === 'codex' && (
+                    <div className="codex-permissions">
+                      <div className="settings-value-row">
+                        <span>Codex 权限</span>
+                        <ChoiceSelect
+                          label="Codex 权限模式"
+                          value={approvalMode}
+                          isDisabled={busy || savingPermissions || refreshing || switchingAgent}
+                          options={[
+                            { value: 'follow', label: '跟随 Codex' },
+                            { value: 'confirm', label: '严格确认' },
+                            { value: 'bypass', label: 'Bypass · 完全访问' },
+                            ...(approvalMode === 'legacy' ? [{ value: 'legacy', label: '旧版免确认' }] : []),
+                          ]}
+                          onChange={async mode => {
+                            if (mode === approvalMode || savingPermissions) return;
+                            setSavingPermissions(true);
+                            try {
+                              const next = await action<Settings>('settings:codex-approval', { mode });
+                              if (next) setSettings(next);
+                            } finally {
+                              setSavingPermissions(false);
+                            }
+                          }}
+                        />
+                      </div>
+                      <p className="settings-card-caption" role="status">
+                        {permissions && currentConnection.status === 'ready'
+                          ? `当前连接 · ${permissions.approval} · ${permissions.sandbox}`
+                          : currentConnection?.status === 'error' ? '连接失败，未确认当前权限'
+                          : currentConnection?.status === 'starting' ? '正在核对 Codex 权限…' : '等待 Codex 返回权限'}
+                      </p>
+                      <p className="settings-card-caption">
+                        {approvalMode === 'bypass'
+                          ? '本机 Codex 可直接执行命令、修改文件、读写网页、上传文件、写入已连接服务和推送分支。只在可信环境开启。'
+                          : approvalMode === 'legacy'
+                            ? '继续使用旧版免确认和自动收尾。切换后按新模式执行。'
+                            : approvalMode === 'confirm'
+                              ? '使用只读沙箱。网页脚本、上传和外部写入先询问你。'
+                              : hostScope === 'page'
+                                ? '当前页脚本可直接运行，也可向网站提交数据。跨页脚本、文件上传、MCP 写入和仓库操作仍需确认。'
+                                : hostScope === 'tools'
+                                  ? '当前策略允许脚本、文件上传、已连接服务写入和分支推送，不再弹出工具确认。'
+                                  : '按 Codex 实际权限执行。需要确认时再询问你。'}
+                        {busy ? ' 任务结束后可切换。' : ''}
+                      </p>
+                    </div>
+                  )}
                   {latestAssistant && (
                     <div className="settings-value-row runtime-execution-model">
                       <span>
@@ -2218,33 +2339,35 @@ export default function App() {
                   </Switch>
                 </Card.Content>
               </Card>
-              <Card className="learning-switch-card">
-                <Card.Content>
-                  <Switch
-                    aria-label="免确认"
-                    isSelected={settings.unattended === true}
-                    isDisabled={busy}
-                    onChange={(enabled) =>
-                      void action<Settings>('settings:unattended', { enabled }).then((next) => {
-                        if (next) setSettings(next);
-                      })
-                    }
-                  >
-                    <Switch.Content>
-                      <span className="learning-switch-text">
-                        <strong>免确认</strong>
-                        <small>
-                          Agent 请求的权限一律放行，登记仓库、推送分支等确认卡自动通过，任务中途不再等你点击。
-                          Agent 可以不经询问在本机执行命令和修改文件，只在信任当前任务时开启。
-                        </small>
-                      </span>
-                      <Switch.Control>
-                        <Switch.Thumb />
-                      </Switch.Control>
-                    </Switch.Content>
-                  </Switch>
-                </Card.Content>
-              </Card>
+              {currentAgentId !== 'codex' && (
+                <Card className="learning-switch-card">
+                  <Card.Content>
+                    <Switch
+                      aria-label="免确认"
+                      isSelected={settings.unattended === true}
+                      isDisabled={busy}
+                      onChange={(enabled) =>
+                        void action<Settings>('settings:unattended', { enabled }).then((next) => {
+                          if (next) setSettings(next);
+                        })
+                      }
+                    >
+                      <Switch.Content>
+                        <span className="learning-switch-text">
+                          <strong>免确认</strong>
+                          <small>
+                            Agent 请求的权限一律放行，登记仓库、推送分支等确认卡自动通过，任务中途不再等你点击。
+                            Agent 可以不经询问在本机执行命令和修改文件，只在信任当前任务时开启。
+                          </small>
+                        </span>
+                        <Switch.Control>
+                          <Switch.Thumb />
+                        </Switch.Control>
+                      </Switch.Content>
+                    </Switch>
+                  </Card.Content>
+                </Card>
+              )}
               <details className="runtime-installations">
                 <summary>本机 CLI 检测详情</summary>
                 <div className="agent-settings-list">
@@ -2369,7 +2492,7 @@ export default function App() {
                   <Icon icon={EarthIcon} size={24} />
                 </div>
                 <div>
-                  <h3>Chrome</h3>
+                  <h3>{browser.nativeView ? '内置 Chromium' : 'Chrome'}</h3>
                   <p>在当前工作区中浏览、操作和记录网页。</p>
                 </div>
                 <span
@@ -2387,8 +2510,33 @@ export default function App() {
                           : '未连接'}
                 </span>
               </div>
+              <Card className="learning-switch-card">
+                <Card.Content>
+                  <Switch
+                    aria-label="原生网页视图"
+                    isSelected={settings.nativeBrowser !== false}
+                    onChange={(enabled) =>
+                      void action<Settings>('settings:native-browser', { enabled }).then((next) => {
+                        if (next) setSettings(next);
+                      })
+                    }
+                  >
+                    <Switch.Content>
+                      <span className="learning-switch-text">
+                        <strong>原生网页视图</strong>
+                        <small>
+                          在工作区直接滚动、输入和拖放。关闭后使用原来的 Chrome 登录环境。
+                          {Boolean(browser.nativeView) !== (settings.nativeBrowser !== false)
+                            ? '重启 Athena 后切换。' : '更改后重启生效。'}
+                        </small>
+                      </span>
+                      <Switch.Control><Switch.Thumb /></Switch.Control>
+                    </Switch.Content>
+                  </Switch>
+                </Card.Content>
+              </Card>
               <div className="setting-detail">
-                <label>应用位置</label>
+                <label>兼容模式的 Chrome 位置</label>
                 <p className="file-path">
                   {browser.binaryPath || settings.browserPath || '尚未找到 Chrome'}
                 </p>
@@ -2421,8 +2569,7 @@ export default function App() {
                 </ActionButton>
               )}
               <div className="settings-note">
-                网页使用本机已安装的 Chrome 和 Athena
-                独立的浏览器配置，不会读取日常浏览器中的账号。需要访问受保护页面时，可以在侧边浏览器中自行登录。
+                两种模式分别保存网站登录状态。首次切换后，部分网站需要重新登录。
               </div>
               <ActionButton
                 className="text-button"
@@ -2862,8 +3009,8 @@ export default function App() {
             <main
               ref={panels}
               className={`workspace-panels ${resizingBrowser ? 'is-resizing' : ''}`}
-              data-live-layout={voiceMode}
-              style={{ '--browser-drawer-width': voiceMode === 'browser' ? '100%' : `${drawerWidth}px` } as React.CSSProperties}
+              data-live-layout={fullBrowser ? 'browser' : voiceMode}
+              style={{ '--browser-drawer-width': fullBrowser ? '100%' : `${drawerWidth}px` } as React.CSSProperties}
             >
               {sandboxPips
                 .filter((pip) => pip.conversationId === conversation?.id)
@@ -2895,7 +3042,7 @@ export default function App() {
                     }}
                   />
                 ))}
-              <div className="work-area" hidden={voiceMode === 'browser'} inert={voiceMode === 'browser'}>
+              <div className="work-area" hidden={fullBrowser} inert={fullBrowser}>
                 <header className="topbar window-drag">
                   <div className={`topbar-title ${sidebar ? '' : 'with-traffic-lights'}`}>
                     {!sidebar && (
@@ -2937,7 +3084,9 @@ export default function App() {
                               />
                             )}
                             <span>{currentAgent?.name || '本机 Agent'}</span>
-                            <span className="agent-status-caption">{agentStatus}</span>
+                            <span className="agent-status-caption">
+                              {permissions?.mode === 'bypass' && hostScope === 'tools' ? 'Bypass' : agentStatus}
+                            </span>
                           </ActionButton>
                         )}
                         {sandboxEnabled && (
@@ -3094,7 +3243,7 @@ export default function App() {
                                         conversationId={conversationId!}
                                         agent={currentAgentId}
                                         requests={conversationRequests.filter(
-                                          (pending) => pending.messageId === message.id,
+                                          (pending) => pending.messageId === message.id && !(liveTyping && pending === loginRequest),
                                         )}
                                         last={message === messages.at(-1)}
                                         readOnly={archived}
@@ -3600,6 +3749,14 @@ export default function App() {
                               />
                             </PromptInput.ToolbarStart>
                             <PromptInput.ToolbarEnd className="composer-right">
+                              {currentAgentId === 'codex' && !conversation?.recordingId && (
+                                <ActionButton data-live-text-entry="" size="md" variant="secondary" aria-label="Live 打字"
+                                  title="全屏浏览网页，用文字与 Athena 协作"
+                                  isDisabled={archived || setupRequired || (busy && !loginRequest) || !currentAgent?.available}
+                                  onPress={() => void enterLive(true)}>
+                                  <Icon icon={KeyboardIcon} size={16} />Live 打字
+                                </ActionButton>
+                              )}
                               <ActionButton isIconOnly size="md" variant="ghost" className="live-entry" data-live-entry=""
                                 aria-label="语音通话" title="Live 语音通话" isDisabled={archived || setupRequired}
                                 onPress={() => void enterLive()}>
@@ -3811,8 +3968,10 @@ export default function App() {
                     setDraft(text);
                     focusComposer();
                   }}
-                  immersiveVoice={voiceMode === 'browser'}
+                  immersiveVoice={fullBrowser}
+                  voiceMirror={voiceMode === 'browser'}
                   voiceAnchor={setBrowserVoiceAnchor}
+                  onVoicePage={setVoicePage}
                   state={browser}
                   web={web}
                   nativeRecordId={nativeRecordId}
@@ -3837,12 +3996,48 @@ export default function App() {
                   onToggleInspector={() => setInspectorOpen((value) => !value)}
                 />
               </aside>
+              {liveTyping && browserVoiceAnchor && createPortal(
+                <LiveTextBar
+                  key={conversationId}
+                  messages={messages}
+                  draft={liveDraft}
+                  ready={Boolean(voicePage)}
+                  busy={busy}
+                  phase={currentBusy && currentPhase ? {
+                    text: phaseText(currentPhase, currentAgentId),
+                    glyph: phaseGlyph(currentPhase, currentAgentId),
+                  } : undefined}
+                  handoff={loginRequest?.kind === 'approval' ? loginRequest.request : undefined}
+                  onCheck={() => loginRequest && void action('agent:approval', {
+                    id: loginRequest.request.id, conversationId, messageId: loginRequest.messageId,
+                    approved: true,
+                  })}
+                  onFill={async (account, password) => {
+                    if (!loginRequest || loginRequest.kind !== 'approval' || sending.current) return false;
+                    sending.current = true;
+                    try {
+                      return await action<boolean>('agent:login-reply', {
+                        id: loginRequest.request.id, conversationId, messageId: loginRequest.messageId,
+                        origin: loginRequest.request.loginForm?.origin, tabId: browser.activeTabId,
+                        account, password,
+                      });
+                    } finally {
+                      sending.current = false;
+                    }
+                  }}
+                  renderReply={text => <ReplyMarkdown text={text} onOpenLink={openConversationLink} />}
+                  onDraft={value => setLiveDrafts(previous => ({ ...previous, [draftKey]: value }))}
+                  onSend={() => void sendLiveText()}
+                  onStop={() => void action('conversation:stop', { conversationId, messageId: messages.at(-1)?.id })}
+                  onExit={leaveLiveText}
+                />, browserVoiceAnchor)}
               {voiceMode && conversationId && (
                 <div className="live-session-slot" data-mode={voiceMode}>
                   <LiveVoiceSurface
                     key={conversationId}
                     conversationId={conversationId}
                     mode={voiceMode}
+                    page={voiceMode === 'browser' ? voicePage : undefined}
                     composerOverlayRoot={composerVoiceAnchor}
                     browserOverlayRoot={browserVoiceAnchor}
                     awaitingInput={conversationRequests.length > 0}

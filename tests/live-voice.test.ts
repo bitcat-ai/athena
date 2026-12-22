@@ -135,6 +135,43 @@ test('the host creates a Live session with client delegation and protects the fi
   assert.throws(() => w.voice.connect('request_a', 'conversation_a', offer + 'm=video'), /无效/);
 });
 
+test('only a normal call can negotiate a single send-only page video slot', async (t) => {
+  const w = await world(t);
+  await w.voice.configure(key);
+  const video = offer + 'm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendonly\r\n';
+  const connect = (sdp: string, trial = false) =>
+    w.voice.connect('request_a', 'conversation_a', sdp, trial, '订单', true);
+  assert.throws(() => connect(video, true), /无效/);
+  assert.throws(() => connect(offer), /无效/);
+  assert.throws(() => connect(video + video), /无效/);
+  assert.throws(() => connect(video.replace('sendonly', 'sendrecv')), /无效/);
+  assert.throws(() => w.voice.connect('request_a', 'conversation_a', video), /无效/);
+  assert.equal(w.requests.length, 0);
+  await connect(video);
+  const { session } = JSON.parse(String(w.requests[0].init.body));
+  assert.equal(session.model, 'gpt-live-1.2');
+  assert.equal(session.store, false);
+  assert.deepEqual(session.delegation, { type: 'client' });
+  assert.match(session.instructions, /实时画面/);
+  assert.doesNotMatch(session.instructions, /你看不到这张网页/);
+  await w.voice.disconnect();
+});
+
+test('an exhausted Live balance is distinct from temporary throttling and never retries', async (t) => {
+  const w = await world(t);
+  w.setRequest(async () =>
+    Response.json({ error: { code: 'credit_balance_exhausted', message: key } }, { status: 429 }),
+  );
+  await assert.rejects(w.connect(), (error: Error) =>
+    error.message.includes('余额已用完') && !error.message.includes(key),
+  );
+  assert.equal(w.requests.length, 1);
+  assert.equal(w.voice.config().active, false);
+  w.setRequest(async () => new Response('busy', { status: 429 }));
+  await assert.rejects(w.connect(), /稍后重试/);
+  assert.equal(w.requests.length, 2);
+});
+
 test('OpenAI authentication failures are actionable without echoing a key or retrying', async (t) => {
   const w = await world(t);
   w.setRequest(async () => new Response(`invalid key ${key}`, { status: 401 }));

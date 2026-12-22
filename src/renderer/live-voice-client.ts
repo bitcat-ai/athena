@@ -4,11 +4,23 @@ import type { LiveVoiceConnection, VoiceTranscript } from '../shared/live-voice'
 export interface VoiceState {
   status: 'idle' | 'connecting' | 'connected' | 'closing';
   muted: boolean;
+  canSharePage?: boolean;
+  sharingPage?: boolean;
+  pageError?: string;
   transcripts: Array<VoiceTranscript & { id: string }>;
   seconds?: number;
   finalized: boolean;
   tasks: number;
   error?: string;
+}
+
+/** A lease on the pane's decoded bitmap, never on a window or a display. */
+export interface LivePage {
+  tabId: string;
+  image: HTMLImageElement;
+  width: number;
+  height: number;
+  current(): boolean;
 }
 
 interface Call {
@@ -17,6 +29,8 @@ interface Call {
   channel: RTCDataChannel;
   audio: HTMLAudioElement;
   microphone?: MediaStream;
+  video?: RTCRtpTransceiver;
+  stopPage?: () => void;
   abort: AbortController;
   started: boolean;
   stopping: boolean;
@@ -98,7 +112,7 @@ export class LiveVoiceClient {
   }
 
   /** `trial` is the first-run tryout: no conversation, and nothing is carried out. */
-  async start(conversationId: string, trial = false) {
+  async start(conversationId: string, trial = false, audioOnly = false) {
     if (this.call) return;
     let peer: RTCPeerConnection | undefined;
     let channel: RTCDataChannel;
@@ -134,6 +148,9 @@ export class LiveVoiceClient {
     this.call = call;
     this.update({
       status: 'connecting',
+      canSharePage: false,
+      sharingPage: false,
+      pageError: undefined,
       transcripts: [],
       muted: false,
       finalized: false,
@@ -149,7 +166,7 @@ export class LiveVoiceClient {
     };
     call.startupTimer = setTimeout(() => failed('语音连接超时，已停止本机收音，请重试'), 45_000);
     peer.ontrack = (event) => {
-      if (call.stopping) return;
+      if (call.stopping || event.track.kind !== 'audio') return;
       const stream = event.streams[0] ?? new MediaStream([event.track]);
       call.audio.srcObject = stream;
       this.observeAudio(call, stream, 'output');
@@ -177,6 +194,9 @@ export class LiveVoiceClient {
         track.onended = () => failed('麦克风已断开，通话已停止');
         peer.addTrack(track, stream);
       }
+      // Reserve a slot, without a camera or a track. Only an explicit share attaches pixels.
+      if (!trial && !audioOnly)
+        call.video = peer.addTransceiver('video', { direction: 'sendonly' });
       await peer.setLocalDescription(await peer.createOffer());
       check();
       await gatherIce(peer, call.abort.signal);
@@ -184,6 +204,7 @@ export class LiveVoiceClient {
       const answer = await this.bridge.invoke<LiveVoiceConnection>('voice:connect', {
         requestId: call.requestId,
         ...(trial ? { trial: true } : { conversationId }),
+        ...(call.video ? { pageVideo: true } : {}),
         sdp: peer.localDescription?.sdp,
       });
       check();
@@ -271,7 +292,7 @@ export class LiveVoiceClient {
     if (event.type === 'session.started') {
       call.started = true;
       clearTimeout(call.startupTimer);
-      this.update({ status: 'connected' });
+      this.update({ status: 'connected', canSharePage: call.video?.currentDirection === 'sendonly' });
     } else if (
       event.type === 'session.usage.updated' &&
       Number.isFinite(event.usage?.seconds) &&
@@ -312,17 +333,24 @@ export class LiveVoiceClient {
       // Transcript delivery lags behind the delegation event, and the person is often still
       // finishing the sentence. Hand over once their words have stopped arriving.
       const began = performance.now();
-      const settle = () => {
+      const settle = (delay: number) => {
         const timer = setTimeout(() => {
           call.delegationTimers.delete(timer);
           if (call.stopping) return;
           const now = performance.now();
-          if (now - call.lastUserWords < 900 && now - began < 4000) settle();
+          const latest = this.state.transcripts.findLast((part) => part.role === 'user');
+          // Keep the longer grace period if the transcript is still behind the delegation.
+          const caughtUp = latest && latest.endMs >= event.offset_ms;
+          const deadline = caughtUp
+            ? call.lastUserWords + 400
+            : Math.max(call.lastUserWords, began) + 900;
+          const remaining = Math.min(deadline, began + 4000) - now;
+          if (remaining > 0) settle(Math.ceil(remaining));
           else void this.delegate(call, id, this.spokenThrough(event.offset_ms));
-        }, 300);
+        }, delay);
         call.delegationTimers.add(timer);
       };
-      settle();
+      settle(180);
     } else if (event.type === 'error') {
       // API errors can contain request content; show the code, not echoed user data.
       const code =
@@ -416,10 +444,89 @@ export class LiveVoiceClient {
     }
   }
 
+  async sharePage(page: LivePage) {
+    const call = this.call;
+    const sender = call?.video?.sender;
+    if (!call?.started || call.stopping || !sender || call.stopPage ||
+        !this.state.canSharePage || this.state.muted || document.hidden || !page.current()) return;
+    let cancel: (() => void) | undefined;
+    try {
+      const canvas = document.createElement('canvas');
+      const scale = Math.min(1, 1280 / Math.max(page.image.naturalWidth, page.image.naturalHeight));
+      canvas.width = Math.max(2, Math.round(page.image.naturalWidth * scale / 2) * 2);
+      canvas.height = Math.max(2, Math.round(page.image.naturalHeight * scale / 2) * 2);
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) throw new Error();
+      const track = canvas.captureStream(0).getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
+      let timer: ReturnType<typeof setInterval> | undefined;
+      const stop = () => {
+        if (call.stopPage !== stop) return;
+        call.stopPage = undefined;
+        clearInterval(timer);
+        document.removeEventListener('visibilitychange', stop);
+        track.stop();
+        void sender.replaceTrack(null).catch(() => {});
+        this.update({ sharingPage: false });
+      };
+      cancel = call.stopPage = stop;
+      track.onended = stop;
+      document.addEventListener('visibilitychange', stop);
+      this.update({ sharingPage: true, pageError: undefined });
+      let lastSource = '', lastX: number | undefined, lastY: number | undefined, lastDraw = 0;
+      const draw = () => {
+        if (call.stopPage !== stop) return;
+        if (document.hidden || !page.current()) return stop();
+        if (!page.image.complete || !page.image.naturalWidth) return;
+        const p = this.pointer?.();
+        const now = performance.now();
+        if (page.image.currentSrc === lastSource && p?.x === lastX && p?.y === lastY && now - lastDraw < 1000) return;
+        lastSource = page.image.currentSrc;
+        lastX = p?.x;
+        lastY = p?.y;
+        lastDraw = now;
+        ctx.drawImage(page.image, 0, 0, canvas.width, canvas.height);
+        if (p?.tabId === page.tabId) {
+          ctx.beginPath();
+          ctx.arc(p.x * canvas.width / page.width, p.y * canvas.height / page.height, 8, 0, 2 * Math.PI);
+          ctx.strokeStyle = 'white';
+          ctx.lineWidth = 4;
+          ctx.stroke();
+          ctx.strokeStyle = '#2363ef';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+        track.requestFrame();
+      };
+      const sample = () => {
+        try {
+          draw();
+        } catch {
+          stop();
+          this.update({ pageError: '网页画面已停止，语音通话仍在继续。' });
+        }
+      };
+      track.contentHint = 'detail';
+      await sender.replaceTrack(track);
+      if (call.stopPage !== stop) return;
+      // One latest-frame sample, never a queue of extra bitmap decodes.
+      timer = setInterval(sample, 100);
+      sample();
+    } catch {
+      if (call.stopping || this.call !== call || call.stopPage !== cancel) return;
+      cancel?.();
+      this.update({ pageError: '无法共享网页，语音通话仍在继续。' });
+    }
+  }
+
+  stopPage() {
+    this.call?.stopPage?.();
+  }
+
   mute() {
     const call = this.call;
     if (!call || !call.started || call.stopping) return;
     const muted = !this.state.muted;
+    if (muted) this.stopPage();
     call.microphone?.getAudioTracks().forEach((track) => {
       track.enabled = !muted;
     });
@@ -436,6 +543,7 @@ export class LiveVoiceClient {
     if (!call) return;
     if (call.stop) return call.stop;
     call.stopping = true;
+    call.stopPage?.();
     call.abort.abort();
     clearTimeout(call.startupTimer);
     call.delegationTimers.forEach(clearTimeout);

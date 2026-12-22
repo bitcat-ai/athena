@@ -67,7 +67,13 @@ try {
       tracks: [] as MediaStreamTrack[],
     });
     const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    const replaceTrack = RTCRtpSender.prototype.replaceTrack;
+    RTCRtpSender.prototype.replaceTrack = function (track) {
+      if (track?.kind === 'video') f.pageTrack = track;
+      return replaceTrack.call(this, track);
+    };
     navigator.mediaDevices.getUserMedia = async (options) => {
+      if (options?.video) throw Error('The web page must never open a camera');
       const stream = await original(options);
       f.tracks.push(...stream.getAudioTracks());
       return stream;
@@ -76,6 +82,14 @@ try {
       f.opens++;
       const peer = new RTCPeerConnection();
       f.peer = peer;
+      peer.ontrack = ({ track }) => {
+        if (track.kind !== 'video') return;
+        const video = document.createElement('video');
+        video.muted = true;
+        video.srcObject = new MediaStream([track]);
+        f.received = video;
+        void video.play();
+      };
       const ctx = new AudioContext();
       f.ctx = ctx;
       await ctx.resume();
@@ -121,7 +135,10 @@ try {
     const orig = net.fetch.bind(net);
     net.fetch = async (url, init) => {
       if (String(url) === 'https://api.openai.com/v1/live/sessions') {
-        const offer = JSON.parse(String(init?.body)).transport.sdp;
+        const body = JSON.parse(String(init?.body));
+        if (body.session.model !== 'gpt-live-1.2' || body.session.delegation.type !== 'client')
+          throw Error('Expected a Live page session with client delegation');
+        const offer = body.transport.sdp;
         const sdp = await BrowserWindow.getAllWindows()[0].webContents.executeJavaScript(
           'window.answerLocalLive(' + JSON.stringify(offer) + ')',
         );
@@ -221,6 +238,32 @@ try {
     );
   await expect(history).toBeVisible();
   await composer.fill('留给键盘的草稿');
+
+  // Live text uses the browser without touching voice or moving the page as a draft grows.
+  const typing = page.getByRole('region', { name: 'Live 打字', exact: true });
+  const liveDraft = typing.getByRole('textbox', { name: 'Live 打字输入' });
+  await page.getByRole('button', { name: 'Live 打字', exact: true }).click();
+  await expect(liveDraft).toBeVisible();
+  await expect(surface).toHaveCount(0);
+  await expect(typing.getByRole('log')).toHaveCount(0);
+  await liveDraft.fill('先看页面');
+  await expect(typing.getByRole('button', { name: '发送指令' })).toBeEnabled({ timeout: 8000 });
+  const originalView = await page.locator('.browser-surface').boundingBox();
+  await liveDraft.press('Shift+Enter');
+  await liveDraft.pressSequentially('A');
+  await expect(liveDraft).toHaveValue('先看页面\nA');
+  await typing.getByRole('button', { name: '查看对话' }).click();
+  await expect(typing.getByRole('log')).toContainText(historyText);
+  await capture('live-text-history');
+  assert.deepEqual(await page.locator('.browser-surface').boundingBox(), originalView);
+  await typing.getByRole('button', { name: '收起回复' }).click();
+  await expect(liveDraft).toBeFocused();
+  await liveDraft.press('Escape');
+  await expect(typing).toHaveCount(0);
+  assert.equal(await page.evaluate(() => (window as any).__liveTest.tracks.length), 0);
+  await page.locator('.browser-toggle').click();
+  await expect(composer).toContainText('留给键盘的草稿');
+  await expect(page.locator('.browser-drawer')).toHaveCSS('width', '0px');
   const before = await page.locator('.composer [data-slot="prompt-input-shell"]').boundingBox();
   assert(before);
   const entering = await observeTransition('enter', () => entry.click());
@@ -330,6 +373,34 @@ try {
     .toBe(true);
   const barColor = await brightness('.live-bar-row');
   assert(barColor.level > 225, 'the voice row follows the light theme');
+  const sharePage = button('共享此页');
+  const videoFrames = () => page.evaluate(() =>
+    (window as any).__liveTest.received?.getVideoPlaybackQuality().totalVideoFrames ?? 0,
+  );
+  const pageTrack = () => page.evaluate(() => (window as any).__liveTest.pageTrack?.readyState);
+  const receivedBrightness = () => page.evaluate(() => {
+    const video = (window as any).__liveTest.received as HTMLVideoElement;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(video, 0, 0, 100, 60);
+    return ctx.getImageData(12, 8, 1, 1).data[0];
+  });
+  await sharePage.click();
+  const confirm = page.getByRole('button', { name: '开始共享此页', exact: true });
+  await expect(confirm).toBeVisible();
+  assert.equal(await videoFrames(), 0, 'negotiation and the prompt must not send pixels');
+  assert.equal(await pageTrack(), undefined);
+  await capture('page-video-consent');
+  await confirm.click();
+  await expect(button('停止共享此页')).toBeVisible();
+  await expect.poll(videoFrames).toBeGreaterThan(0);
+  await expect.poll(receivedBrightness).toBeGreaterThan(200);
+  const size = await page.evaluate(() => {
+    const { videoWidth, videoHeight } = (window as any).__liveTest.received;
+    return { videoWidth, videoHeight };
+  });
+  assert(size.videoWidth > 0 && Math.max(size.videoWidth, size.videoHeight) <= 1280);
+  await capture('page-video-active');
   await say('output', '标题在页面的左上方。', 5000, 6200);
   const subtitle = page.locator('.live-subtitle');
   await expect(subtitle).toHaveCount(1);
@@ -352,7 +423,14 @@ try {
   await page.evaluate(() => (window as any).__liveTest.ctx.resume());
   await button('麦克风静音').click();
   assert.equal(await page.evaluate(() => (window as any).__liveTest.tracks[0].enabled), false);
+  await expect(button('停止共享此页')).toHaveCount(0);
+  assert.equal(await pageTrack(), 'ended');
   await button('取消麦克风静音').click();
+  await expect(sharePage).toBeVisible();
+  await sharePage.click();
+  await confirm.click();
+  await expect(button('停止共享此页')).toBeVisible();
+  const beforeTheme = await videoFrames();
   // The row belongs to Electron. Click the page through its actual pixel surface.
   const theme = () =>
     page.evaluate(
@@ -372,8 +450,11 @@ try {
     box.y + (themeBefore.bounds.y + themeBefore.bounds.height / 2) * scale,
   );
   await expect.poll(async () => (await theme()).text).not.toBe(themeBefore.text);
+  await expect.poll(videoFrames).toBeGreaterThan(beforeTheme);
+  await expect.poll(receivedBrightness).toBeLessThan(100);
   await button('查看对话').click();
   await expect(surface).toHaveAttribute('data-voice-mode', 'compact');
+  assert.equal(await pageTrack(), 'ended');
   await expect(composer).toBeHidden();
   await expect(history).toBeVisible();
   // The pill slides off the page as the drawer narrows.
@@ -387,6 +468,17 @@ try {
   await capture('live-browser-expanded');
   await button('返回沉浸语音').click();
   await expect(surface).toHaveAttribute('data-voice-mode', 'browser');
+  await expect(sharePage).toBeVisible();
+  await sharePage.click();
+  await confirm.click();
+  await button('停止共享此页').click();
+  assert.equal(await pageTrack(), 'ended');
+  await sharePage.click();
+  await confirm.click();
+  await expect.poll(pageTrack).toBe('live');
+  await page.evaluate(() => window.workbench.invoke('browser:new-tab'));
+  await expect.poll(pageTrack).toBe('ended');
+  await expect(button('停止共享此页')).toHaveCount(0);
   await button('返回语音对话').click();
   await expect(surface).toHaveAttribute('data-voice-mode', 'chat');
   await expect(sidebar).toHaveJSProperty('inert', false);

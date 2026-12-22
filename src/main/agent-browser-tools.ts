@@ -6,6 +6,8 @@ export interface WebTool {
 export interface WebToolResult {
   content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
   structuredContent?: Record<string, any>;
+  /** Literal, current page text included in the action reply. Never the removed half of a diff. */
+  pageEvidence?: string;
   isError?: boolean;
 }
 export interface WebPage {
@@ -263,7 +265,7 @@ export const webTools: WebTool[] = [
   ),
   tool(
     'request_human_help',
-    '遇到登录、验证码、需要本人确认等自己不能完成的步骤时，请用户在可见页面上处理，处理完后继续。',
+    '只在实际需要本人操作时交接。登录入口、用户指定的账号选择和已填好的普通登录表单可由 Agent 操作。本轮有本机登录信息时先用 web_fill_login 填写。仍缺登录信息、扫码、动态码或设备确认时用 login，人机验证用 captcha。不要在参数中填写凭据。交回后核对最新回执，缺少证据再重新读取。',
     {
       page,
       reason: { type: 'string', maxLength: 500 },

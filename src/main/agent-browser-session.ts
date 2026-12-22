@@ -125,6 +125,10 @@ export class AgentBrowserSession {
   // Element references are scoped to this task and die with the daemon that issued them.
   private token = randomUUID().slice(0, 8);
   private refs = new Map<string, { raw: string; target: string; role?: string; name?: string }>();
+  private suggested = new Map<
+    string,
+    { name: string; role?: string; epoch: number; url: string }
+  >();
   private baseline = new Map<string, string>();
   /** The tab agent-browser currently drives. */
   private selected = '';
@@ -168,6 +172,7 @@ export class AgentBrowserSession {
     if (this.worker) {
       // The daemon died after a timeout or crash; its element ids died with it.
       this.refs.clear();
+      this.suggested.clear();
       this.baseline.clear();
       this.selected = this.mapped = '';
       this.token = randomUUID().slice(0, 8);
@@ -273,7 +278,48 @@ export class AgentBrowserSession {
     const entry = this.refs.get(value);
     if (!entry || entry.target !== target)
       throw new Error('元素引用已失效或属于其他页面，请重新 snapshot');
+    const hint = this.suggested.get(value);
+    if (
+      hint &&
+      (hint.epoch !== this.browser.getSurfaceEpoch() ||
+        hint.url !== this.browser.nativePage(target).url ||
+        hint.name !== entry.name ||
+        hint.role !== entry.role ||
+        this.uniqueControls(target).get(hint.name) !== value)
+    )
+      throw new Error('页面或控件已变化，请重新 snapshot');
     return entry.raw;
+  }
+  private uniqueControls(target: string) {
+    const controls = new Map<string, string>();
+    for (const [ref, entry] of this.refs) {
+      if (
+        entry.target !== target ||
+        !entry.name ||
+        entry.name.length > 80 ||
+        !/^(button|link|textbox|searchbox|combobox|checkbox|radio|tab|switch|menuitem)$/.test(
+          entry.role ?? '',
+        )
+      )
+        continue;
+      controls.set(entry.name, controls.has(entry.name) ? '' : ref);
+    }
+    return controls;
+  }
+  /** Only names already in the user's request. Do not put values or unrelated fields in the prompt. */
+  namedControls(target: string, request: string): string {
+    const lines: string[] = [];
+    const epoch = this.browser.getSurfaceEpoch();
+    const { url } = this.browser.nativePage(target);
+    for (const [name, ref] of this.uniqueControls(target)) {
+      if (!ref || !name.trim() || !request.includes(name) || redactBrowserText(name) !== name)
+        continue;
+      const { role } = this.refs.get(ref)!;
+      this.suggested.set(ref, { name, role, epoch, url });
+      lines.push(`- ${role} ${JSON.stringify(name)} [ref=${ref}]`);
+      if (lines.length === 12) break;
+    }
+    return lines.join('\n');
   }
   private dialog(target: string) {
     const dialog = this.browser.nativeDialog(target);
@@ -423,6 +469,8 @@ export class AgentBrowserSession {
           : undefined;
         // The full tree always follows, so every reference handed out stays resolvable.
         const full = await this.observe(target);
+        for (const ref of this.suggested.keys())
+          if (this.refs.get(ref)?.target === target) this.suggested.delete(ref);
         const result = partial === undefined ? full : this.publish(partial, target);
         return reply(untrusted(result.text), {
           text: result.text,
@@ -722,11 +770,12 @@ export class AgentBrowserSession {
       throw new Error('diff 参数无效');
     const answering = kind === 'dialog_accept' || kind === 'dialog_dismiss';
     const sensitive = args.sensitive === true;
+    if (sensitive) this.baseline.delete(target);
     let before: string | undefined;
     if (answering) before = this.baseline.get(target);
     else {
       this.assertNoDialog(target);
-      if (mode === 'none') await this.ensure(target);
+      if (mode === 'none' && !this.suggested.size) await this.ensure(target);
       else before = (await this.observe(target, true)).text;
     }
     const ref = (value: unknown) => this.reference(value, target);
@@ -947,7 +996,16 @@ export class AgentBrowserSession {
         break;
       }
     }
-    const settled = await this.guard(browser.nativeSettle(target, 3000));
+    const localInput = ['fill', 'type', 'type_at', 'focus', 'hover', 'hover_at', 'scroll'].includes(
+      kind,
+    );
+    const settled = await this.guard(
+      browser.nativeSettle(
+        target,
+        3000,
+        scripted ? undefined : localInput ? 'input' : 'interaction',
+      ),
+    );
     this.check();
     const notes = [`已执行 ${kind}`];
     const data: Record<string, any> = { ok: true, settled };
@@ -959,6 +1017,7 @@ export class AgentBrowserSession {
     const dialog = this.dialog(target);
     if (dialog) {
       if (interrupted) notes.push(`弹窗打断了操作，只完成了前 ${done} 步。`);
+      if (sensitive) return reply([...notes, '页面有弹窗，请用户核对。'].join('\n'), { ...data, dialogOpen: true });
       notes.push(dialog.note);
       return reply(notes.join('\n'), { ...data, ...dialog.data });
     }
@@ -978,7 +1037,8 @@ export class AgentBrowserSession {
           );
         if (!matches) data.mismatch = true;
       } catch {
-        /* The field re-rendered or left the page; the diff below shows what happened. */
+        data.readbackMissing = true;
+        notes.push(`${item.ref}：无法回读，请重新观察页面核对填写结果。`);
       }
     }
     const chooser = browser.nativeChooser(target);
@@ -992,16 +1052,18 @@ export class AgentBrowserSession {
     const opened = this.server.pages().filter((item) => !known.has(item.targetId));
     if (opened.length) {
       data.openedPages = opened.map((item) => item.pageId);
-      for (const item of opened) notes.push(`打开了新页面 ${item.pageId}：${item.url}`);
+      for (const item of opened) notes.push(`打开了新页面 ${item.pageId}${sensitive ? '' : '：' + item.url}`);
     }
     const current = browser.nativePage(target);
-    data.url = current.url;
+    if (!sensitive) data.url = current.url;
     if (current.url !== page.url) {
       data.navigated = true;
-      notes.push(`页面地址变为 ${current.url}`);
+      notes.push(sensitive ? '页面地址已变化。' : `页面地址变为 ${current.url}`);
     }
     if (!settled) notes.push('页面仍在加载或持续变化，结果可能不完整。');
-    if (mode !== 'none') {
+    let pageEvidence: string | undefined;
+    // A site can mirror the account in a status line or a URL. Return only the masked readback.
+    if (mode !== 'none' && !sensitive) {
       const after = await this.observe(target);
       const diff = diffLines(before ?? '', after.text);
       Object.assign(data, { changed: diff.changed, added: diff.added, removed: diff.removed });
@@ -1011,12 +1073,27 @@ export class AgentBrowserSession {
         // After a navigation the new page is shorter than a line-by-line account of the change.
         const whole = before === undefined || diff.text.length > after.text.length;
         const content = clip(whole ? after.text : diff.text, budget ?? 60_000);
+        if (
+          !scripted &&
+          settled &&
+          !data.mismatch &&
+          !data.readbackMissing &&
+          !content.truncated
+        ) {
+          pageEvidence = whole
+            ? after.text
+            : diff.text
+                .split('\n')
+                .filter((line) => line.startsWith('+ '))
+                .map((line) => line.slice(2))
+                .join('\n');
+        }
         notes.push(
           `${whole ? '页面当前快照' : `页面变化：+${diff.added} -${diff.removed}`}${content.truncated ? '（已截断）' : ''}\n${untrusted(content.text)}`,
         );
       }
     }
-    return reply(notes.join('\n'), data);
+    return { ...reply(notes.join('\n'), data), pageEvidence };
   }
   private async upload(page: WebPage, args: Record<string, unknown>): Promise<WebToolResult> {
     const target = page.targetId;

@@ -3,7 +3,7 @@ import { Input, Tabs } from '@heroui/react';
 import { Segment } from '@heroui-pro/react';
 import { ChoiceSelect } from './ChoiceSelect';
 import { ActionButton, Icon } from './ui';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight01Icon,
   CircleIcon,
@@ -28,6 +28,7 @@ import type {
 } from '../shared/types';
 import type { GlyphKind } from '../shared/phase';
 import { pagePointer } from './page-pointer';
+import type { LivePage } from './live-voice-client';
 import { PAGE_REMIXES } from '../shared/page-remix';
 import { WebHistory } from './WebHistory';
 import { RecordingWorkflowPanel, type RecordingDraft } from './RecordingWorkflowPanel';
@@ -43,7 +44,9 @@ import './sharing.css';
 
 interface Props {
   immersiveVoice?: boolean;
+  voiceMirror?: boolean;
   voiceAnchor?: (node: HTMLDivElement | null) => void;
+  onVoicePage?: (page?: LivePage) => void;
   state: BrowserState;
   recordings: Recording[];
   liveSteps: RecordedStep[];
@@ -77,7 +80,9 @@ function modifiers(event: {
 }
 export function BrowserPane({
   immersiveVoice = false,
+  voiceMirror = false,
   voiceAnchor,
+  onVoicePage,
   state,
   recordings,
   liveSteps,
@@ -152,7 +157,7 @@ export function BrowserPane({
   const [fitLimited, setFitLimited] = useState(false);
   const [viewportError, setViewportError] = useState(false);
   const [viewportRetry, setViewportRetry] = useState(0);
-  const zoomMode = zoomModes[state.activeTabId ?? ''] ?? 'fit';
+  const zoomMode = zoomModes[state.activeTabId ?? ''] ?? (state.nativeView ? 'actual' : 'fit');
   const image = useRef<HTMLImageElement>(null);
   const lastFrame = useRef(initialFrame?.data || '');
   const attachFrame = useCallback((node: HTMLImageElement | null) => {
@@ -164,6 +169,7 @@ export function BrowserPane({
   const expectedEpoch = useRef(state.viewport?.epoch);
   expectedEpoch.current = state.viewport?.epoch;
   const activeTab = useRef(state.activeTabId);
+  const liveState = useRef(state);
   const tabList = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const list = tabList.current;
@@ -252,6 +258,87 @@ export function BrowserPane({
         .catch(() => {});
   };
 
+  const updateSurface = useRef<(() => void) | undefined>(undefined);
+  const mirrorNeeded = useRef(false);
+  mirrorNeeded.current = voiceMirror || frameLoading || viewportPending;
+  useLayoutEffect(() => { updateSurface.current?.(); }, [voiceMirror, frameLoading, viewportPending]);
+  // The native view sits above the renderer. Yield to controls that overlap the page.
+  useLayoutEffect(() => {
+    const tabId = state.activeTabId;
+    const node = surface.current;
+    if (!state.nativeView || !tabId || !node || !ready || mode !== 'page' ||
+        state.inspecting || share?.active !== false) return;
+    let frame = 0;
+    let previous = '';
+    const layout = () => {
+      frame = 0;
+      const rect = node.getBoundingClientRect();
+      const open = node.closest('.browser-drawer.is-open') && rect.width > 100 && rect.height > 100 &&
+        rect.right <= innerWidth + 1 && rect.bottom <= innerHeight + 1;
+      const covered = open && [...document.querySelectorAll(
+        'dialog[open],[aria-modal=true],[role=menu],[role=listbox],[data-slot=popover-content],.live-text-response,.live-subtitle,.sandbox-pip,.live-call-error',
+      )].some(el => {
+        const box = el.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && box.bottom > rect.top && box.top < rect.bottom &&
+          box.left < rect.right && box.right > rect.left;
+      });
+      const bounds = open && !covered ? {
+        x: Math.round(rect.x), y: Math.round(rect.y),
+        width: Math.floor(rect.width), height: Math.floor(rect.height),
+      } : undefined;
+      const mirror = mirrorNeeded.current;
+      const key = JSON.stringify([bounds, mirror, voiceMirror]);
+      if (key === previous) return;
+      previous = key;
+      void window.workbench.invoke('browser:layout', { tabId, bounds, mirror, pointer: voiceMirror }).catch(() => {});
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(layout); };
+    updateSurface.current = schedule;
+    const size = new ResizeObserver(schedule);
+    size.observe(node);
+    const changes = new MutationObserver(schedule);
+    changes.observe(document.body, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ['hidden', 'class', 'open', 'aria-expanded'] });
+    window.addEventListener('transitionend', schedule);
+    window.addEventListener('resize', schedule);
+    layout();
+    return () => {
+      updateSurface.current = undefined;
+      size.disconnect();
+      changes.disconnect();
+      window.removeEventListener('transitionend', schedule);
+      window.removeEventListener('resize', schedule);
+      cancelAnimationFrame(frame);
+      void window.workbench.invoke('browser:layout', { tabId }).catch(() => {});
+    };
+  }, [state.nativeView, state.activeTabId, state.inspecting, share?.active, ready, mode, voiceMirror]);
+
+  useLayoutEffect(() => {
+    const tabId = state.activeTabId, epoch = state.viewport?.epoch, bitmap = image.current;
+    if (!onVoicePage || !immersiveVoice || mode !== 'page' || !ready || !bitmap ||
+        !tabId || epoch === undefined || share?.active !== false || state.recording ||
+        state.loading || !/^https?:/.test(state.url) || frameLoading || viewportPending) return;
+    let valid = true;
+    onVoicePage({
+      tabId,
+      image: bitmap,
+      width: viewport.current.width,
+      height: viewport.current.height,
+      current: () => {
+        const live = liveState.current;
+        return valid && image.current === bitmap && activeTab.current === tabId &&
+          live.status === 'ready' && live.url === state.url && !live.loading && !live.recording &&
+          shareRef.current?.active === false && receivedEpoch.current === epoch &&
+          decodedEpoch.current === epoch && expectedEpoch.current === epoch && alignedViewport();
+      },
+    });
+    return () => {
+      valid = false;
+      onVoicePage();
+    };
+  }, [onVoicePage, immersiveVoice, mode, ready, state.activeTabId, state.viewport?.epoch,
+    state.url, state.loading, state.recording, share?.active, frameLoading, viewportPending]);
+
   useEffect(() => {
     const cancel = (event: KeyboardEvent) => {
       if (
@@ -296,6 +383,7 @@ export function BrowserPane({
     () =>
       window.workbench.onEvent((event) => {
         if (event.type === 'browser:state') {
+          liveState.current = event.state;
           inspectActive.current = event.state.inspecting;
           expectedEpoch.current = event.state.viewport?.epoch;
           // A new document must finish its fit check before accepting input,
@@ -311,6 +399,15 @@ export function BrowserPane({
           decodedViewport.current = undefined;
           image.current?.removeAttribute('src');
           setFrameLoading(true);
+        }
+        if (event.type === 'browser:pointer' && event.tabId === activeTab.current) {
+          const bounds = surface.current?.getBoundingClientRect();
+          if (!bounds?.width) return;
+          const scale = viewport.current.width / bounds.width;
+          Object.assign(pagePointer, {
+            tabId: event.tabId, x: event.x * scale, y: event.y * scale,
+            inside: event.inside, at: Date.now(),
+          });
         }
         if (event.type === 'browser:frame') {
           if (event.frame.tabId && event.frame.tabId !== activeTab.current) return;

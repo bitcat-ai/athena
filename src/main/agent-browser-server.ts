@@ -280,8 +280,10 @@ export class AgentBrowserServer {
   /** One healthy daemon per owned browser; a dead or discarded one is replaced on demand. */
   acquireWorker(): Promise<AgentBrowserWorker> {
     if (this.stopping || !this.endpoint) return Promise.reject(new Error('网页执行器尚未连接'));
+    // The daemon has a PID before its socket is ready and Chrome has acknowledged attachment.
+    if (this.preparing) return this.preparing;
     if (this.worker?.alive) return Promise.resolve(this.worker);
-    return (this.preparing ??= (async () => {
+    return (this.preparing = (async () => {
       await this.worker?.stop();
       const worker = new AgentBrowserWorker(this.binary, this.endpoint);
       this.worker = worker;

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LiveVoiceConfig } from '../shared/live-voice';
 import { pointedAt } from './page-pointer';
-import { LiveVoiceClient, voiceError, type VoiceState } from './live-voice-client';
+import { LiveVoiceClient, voiceError, type LivePage, type VoiceState } from './live-voice-client';
 
 type Speaker = 'user' | 'assistant' | null;
 
 /** Mount once per conversation. Moving the call controls never reacquires the microphone. */
-export function useLiveVoice(conversationId: string, onClose: () => void) {
+export function useLiveVoice(conversationId: string, onClose: () => void, page?: LivePage) {
   const [state, setState] = useState<VoiceState>({
     status: 'idle',
     muted: false,
@@ -81,11 +81,13 @@ export function useLiveVoice(conversationId: string, onClose: () => void) {
     if (state.status === 'idle' && state.finalized && !state.error) finish();
   }, [state.status, state.finalized, state.error, finish]);
 
-  const start = () => {
+  useLayoutEffect(() => () => client.stopPage(), [client, page]);
+
+  const start = (audioOnly = false) => {
     if (!config?.configured || config.active || client.needsHangup) return;
     speech.current = { lastInput: -Infinity, lastOutput: -Infinity, speaker: null };
     setSpeaking(null);
-    return client.start(conversationId);
+    return client.start(conversationId, false, audioOnly);
   };
   const close = async () => {
     if (config?.active && !client.needsHangup) {
@@ -116,6 +118,8 @@ export function useLiveVoice(conversationId: string, onClose: () => void) {
     speaking: state.status === 'connected' ? speaking : null,
     levels,
     start,
+    sharePage: () => page && client.sharePage(page),
+    stopPage: () => client.stopPage(),
     mute: () => client.mute(),
     close,
     needsHangup: client.needsHangup || config?.active === true,

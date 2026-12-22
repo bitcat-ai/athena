@@ -16,8 +16,12 @@ test('a page offers at most three things, the most specific first', () => {
   assert.deepEqual(
     pageHints({ ...none, fields: 2, password: true, headings: 1 }).map((hint) => hint.id),
     ['sign-in', 'headline'],
-    'a sign-in page is guided, never filled in',
+    'a sign-in page offers assistance instead of bulk form filling',
   );
+  const [login] = pageHints({ ...none, password: true });
+  assert.equal(login.label, '协助登录');
+  assert.match(login.prompt, /登录状态/);
+  assert.match(login.prompt, /本人验证/);
   assert.deepEqual(
     pageHints({ ...none, paragraphs: 6, characters: 4000, headings: 3 }).map((hint) => hint.id),
     ['summary', 'headline'],

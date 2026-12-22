@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <sub>macOS · Apple Silicon · v0.13.2</sub>
+  <sub>macOS · Apple Silicon · v0.14.0</sub>
 </p>
 
 <p align="center">
@@ -89,7 +89,7 @@
 | 📨  | **消息队列**           | 任务进行中可以继续发送消息，前面的任务完成后按顺序逐条发送；排队的消息可取回编辑或移出。                                                                                   |
 | ⏺️  | **录制与共享**         | 把一段网页操作录下来交给 Agent 理解；邀请他人进入同一张页面，分别管理查看、操作和控制权。[了解共享 →](docs/shared-workspace.md)                                            |
 | 🧩  | **Skills、MCP 与命令** | 「设置」里查看本机 Skills，添加或导入 MCP 服务，按需将 Skill 包和连接定义同步到原生 CLI；输入 `/` 打开命令菜单（`/new`、`/model`、`/agent`、`/browser` 等）。                                |
-| 🤖  | **复用本机 CLI**       | 使用你已安装并登录的 Codex、Claude Code、Pi、OpenCode 等 CLI，不另设账户。各 CLI 的能力与验证范围见 [验收矩阵](docs/mainstream-cli-support.md)。                           |
+| 🤖  | **复用本机 CLI**       | 0.14.0 只使用已登录的 Codex CLI。普通对话、网页操作和 Live 打字沿用本机 Codex 登录。                           |
 | 💬  | **飞书**               | 在飞书私聊或群聊里 @ 机器人发起任务，结果回复到原处。[了解连接 →](docs/feishu-setup.md)                                                                                    |
 
 > **实测：同一个任务，换一种交互方式。** 把起始页整页改成另一种风格，逐个元素修改时用了近 50 次工具调用、10 次确认、约 150 秒；改为一次提交整页改版后，只需 1 次调用、无需确认、约 30 秒。这是本机一次真实对话的对比，耗时主要取决于所选模型生成样式的速度。
@@ -106,11 +106,13 @@
 
 ### 安装包
 
-下载 **[Athena 0.13.2](https://github.com/bitcat-ai/athena/releases/tag/v0.13.2)**（[DMG](https://github.com/bitcat-ai/athena/releases/download/v0.13.2/Athena-0.13.2-mac-arm64.dmg) · [ZIP](https://github.com/bitcat-ai/athena/releases/download/v0.13.2/Athena-0.13.2-mac-arm64.zip) · [SHA-256 校验](https://github.com/bitcat-ai/athena/releases/download/v0.13.2/SHA256SUMS.txt) · [全部版本](https://github.com/bitcat-ai/athena/releases)），打开 DMG 后把 Athena 拖入「应用程序」。安装包包含本页介绍的全部能力，已完成 Developer ID 签名和 Apple 公证，尚无自动更新。
+下载 **[Athena 0.14.0](https://github.com/bitcat-ai/athena/releases/tag/v0.14.0)**（[DMG](https://github.com/bitcat-ai/athena/releases/download/v0.14.0/Athena-0.14.0-mac-arm64.dmg) · [ZIP](https://github.com/bitcat-ai/athena/releases/download/v0.14.0/Athena-0.14.0-mac-arm64.zip) · [SHA-256 校验](https://github.com/bitcat-ai/athena/releases/download/v0.14.0/SHA256SUMS.txt) · [全部版本](https://github.com/bitcat-ai/athena/releases)），打开 DMG 后把 Athena 拖入「应用程序」。本版只提供 Codex，已完成 Developer ID 签名和 Apple 公证，尚无自动更新。
 
 只使用远程沙箱时，首次打开可点「跳过设置」。在「设置 → 沙箱」确认部署地址，输入自己的 Coder Token。首次连接会创建个人工作区。使用内网部署需要接入对应网络或 VPN。Live 语音的 OpenAI API Key 在「设置 → 语音」单独填写。
 
-需要 macOS（Apple Silicon）、Google Chrome，以及一个已登录的本机 Agent CLI（如 Codex）。启动后，右侧浏览器默认打开 Athena 的起始页。可以直接切换深浅外观，也可以填入标题、点击「应用标题」，问 Athena 为什么按钮没有反应。
+需要 macOS（Apple Silicon）、Google Chrome，以及已登录的本机 [Codex CLI](https://developers.openai.com/codex/auth/)。启动后，右侧浏览器默认打开 Athena 的起始页。可以直接切换深浅外观，也可以填入标题、点击「应用标题」，问 Athena 为什么按钮没有反应。
+
+在对话中选择「Live 打字」即可全屏操作网页。普通对话、网页工具和 Live 打字沿用 Codex 登录。「设置 → 本机 Agent → Codex 权限」提供[三种权限模式](docs/approval-gates.md)，开启 Bypass 前请确认工作环境可信。
 
 ### 从源码运行
 
@@ -135,7 +137,7 @@ npm run dev
 
 ## 使用之前
 
-- **按 CLI 的实际能力执行任务。** 模型请求使用对应账户的配额或计费。当前源码的网页工具支持 Codex、Claude、Pi、OpenCode 和 Kimi。输入栏可选择图片与工作区文件，也可打开所选 CLI 的独立原生会话。各运行时和发行版的验证范围见 [CLI 验收矩阵](docs/mainstream-cli-support.md)。
+- **本版仅启用 Codex。** 任务使用对应账户的配额或计费。源码保留其他 CLI 适配器及其测试，见 [CLI 验收矩阵](docs/mainstream-cli-support.md)。
 - **网页功能需要本机的 Google Chrome。** Athena 使用独立的浏览器数据，不读取日常浏览器配置，也不替你下载或安装浏览器。macOS Release 已随包提供校验并签名的 agent-browser 网页执行器。
 - **费用展示为 API 等价估算。** 它不代表订阅实际扣费；未知或不完整的用量会保留其状态。
 - **数据留在本机。** 设置、对话、录制和记忆保存在本机的应用数据目录，飞书凭据经系统密钥存储加密。详见 [数据与凭据](docs/user-guide.md#数据与凭据)。

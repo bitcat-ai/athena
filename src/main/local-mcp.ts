@@ -53,7 +53,7 @@ export const localMcpTools: BrowserTool[] = [
   {
     name: 'workbench_mcp_call',
     description:
-      '调用已连接服务的真实 MCP 工具。参数须匹配 mcp_tools 返回的 schema。写入或未声明只读的工具需要用户审批；停止、超时或连接丢失不自动重试，先核对实际结果。',
+      '调用已连接服务的真实 MCP 工具。参数须匹配 mcp_tools 返回的 schema。写入或未声明只读的工具由宿主按当前权限模式处理；停止、超时或连接丢失不自动重试，先核对实际结果。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -410,6 +410,7 @@ export class LocalMcp {
     context: {
       signal: AbortSignal;
       readonly: boolean;
+      canSkipWriteReview?: () => boolean;
       approve: (request: Omit<ApprovalRequest, 'id' | 'kind'>) => Promise<boolean>;
     },
   ): Promise<ToolResult> {
@@ -444,6 +445,8 @@ export class LocalMcp {
             '上次 MCP 操作结果未知。请核对原服务，再在设置中重新连接；当前仅允许只读查询。',
           );
         if (context.readonly) throw new Error('本轮只读，不能调用此 MCP 工具');
+      }
+      if (!readOnly && !context.canSkipWriteReview?.()) {
         const parameters = JSON.stringify(
           toolEventInput('workbench_mcp_call', args.arguments),
           null,
@@ -453,6 +456,7 @@ export class LocalMcp {
           throw new Error('MCP 参数过长，无法完整审阅，请缩小操作范围');
         if (
           !(await context.approve({
+            action: 'mcp-write',
             title: `允许 ${entry.view.name} · ${args.tool}`,
             detail: `此工具可能更改外部数据。批准后执行一次。\n\n${parameters}`,
             target: `${entry.view.source} / ${entry.view.name} / ${args.tool}`,

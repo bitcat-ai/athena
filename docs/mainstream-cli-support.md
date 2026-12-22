@@ -34,6 +34,8 @@ Codex、Claude、Gemini、Pi、Cursor、OpenCode 的品牌图标均已接入；�
 
 ## 实现边界
 
+本机 Codex 的审批模式与旧线程恢复见[权限与确认入口](approval-gates.md)。宿主以实际线程权限决定网页脚本等工具是否需要再次询问。
+
 ### 模型目录验证（2026-11-11）
 
 Codex 的 `model/list` 与 Pi 的 `get_available_models` 路径保持原实现。Claude、Cursor、Gemini 已从空实现改为原生模型发现：

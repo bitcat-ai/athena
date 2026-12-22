@@ -40,7 +40,7 @@ interface Peer {
   secret: string;
   socket?: WebSocket;
   disconnectedAt?: number;
-  frame?: BrowserFrame;
+  inFlight: BrowserFrame[];
   pendingFrame?: BrowserFrame;
   acknowledged?: BrowserFrame;
   lastId: number;
@@ -161,17 +161,23 @@ export class SharingRuntime {
     this.latestFrame = frame;
     for (const peer of this.peers.values()) {
       if (peer.participant.status !== 'connected') continue;
-      if (peer.frame) peer.pendingFrame = frame;
-      else this.sendFrame(peer, frame);
+      this.sendFrame(peer, frame);
     }
   }
   private sendFrame(peer: Peer, frame: BrowserFrame): void {
+    // First prove the guest can decode. Then overlap decode and transit, but never queue a replay.
+    const limit = peer.acknowledged ? 3 : 1;
+    if (peer.inFlight.length >= limit || (peer.inFlight.length && (peer.socket?.bufferedAmount ?? 0) > 512_000)) {
+      peer.pendingFrame = frame;
+      return;
+    }
+    peer.pendingFrame = undefined;
     let wire = this.frameMessages.get(frame);
     if (!wire) {
       wire = JSON.stringify({ type: 'frame', frame });
       this.frameMessages.set(frame, wire);
     }
-    if (this.send(peer, wire)) peer.frame = frame;
+    if (this.send(peer, wire)) peer.inFlight.push(frame);
   }
   onStep(step: RecordedStep): void {
     if (!this.active || step.tabId !== this.state.tabId) return;
@@ -403,7 +409,8 @@ export class SharingRuntime {
       this.connections--;
       if (!peer || peer.socket !== socket) return;
       peer.socket = undefined;
-      peer.frame = peer.pendingFrame = peer.acknowledged = undefined;
+      peer.inFlight.length = 0;
+      peer.pendingFrame = peer.acknowledged = undefined;
       peer.disconnectedAt = Date.now();
       if (peer.participant.status !== 'pending') peer.participant.status = 'disconnected';
       if (this.state.controllerId === peer.participant.id)
@@ -448,6 +455,7 @@ export class SharingRuntime {
             peer = {
               participant: { id: randomUUID(), name: label, role: 'viewer', status: 'pending' },
               secret: token(),
+              inFlight: [],
               lastId: 0,
               pending: 0,
               alive: true,
@@ -461,7 +469,8 @@ export class SharingRuntime {
           peer.alive = true;
           peer.disconnectedAt = undefined;
           peer.lastId = 0;
-          peer.frame = peer.pendingFrame = peer.acknowledged = undefined;
+          peer.inFlight.length = 0;
+          peer.pendingFrame = peer.acknowledged = undefined;
           this.send(peer, {
             type: 'welcome',
             participantId: peer.participant.id,
@@ -487,15 +496,14 @@ export class SharingRuntime {
         }
         if (++peer.rateCount > 500) throw new Error('消息过于频繁');
         if (message.type === 'ack') {
-          if (
-            peer.frame &&
-            peer.frame.sequence === message.sequence &&
-            peer.frame.epoch === message.epoch
-          ) {
-            peer.acknowledged = peer.frame;
-            peer.frame = undefined;
+          const index = peer.inFlight.findIndex(
+            (frame) => frame.sequence === message.sequence && frame.epoch === message.epoch,
+          );
+          if (index !== -1) {
+            // The renderer may skip older frames while decoding. Late ACKs cannot rewind input.
+            peer.acknowledged = peer.inFlight[index];
+            peer.inFlight.splice(0, index + 1);
             const pending = peer.pendingFrame;
-            peer.pendingFrame = undefined;
             if (pending) this.sendFrame(peer, pending);
           }
           return;
@@ -661,7 +669,7 @@ export class SharingRuntime {
       browser: this.pageState(),
       steps: this.options.browser.getRecording()?.steps ?? [],
     });
-    if (this.latestFrame && !peer.frame) this.sendFrame(peer, this.latestFrame);
+    if (this.latestFrame && !peer.inFlight.length) this.sendFrame(peer, this.latestFrame);
     return this.getState();
   }
   changeControl(id: string, initiatedBy: BrowserActor = this.host): Promise<void> {

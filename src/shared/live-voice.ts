@@ -16,6 +16,7 @@ export interface VoiceTranscript {
 }
 
 export const LIVE_VOICE_MODEL = 'gpt-live-1.1';
+export const LIVE_PAGE_MODEL = 'gpt-live-1.2';
 
 /**
  * The name of the open page as the voice assistant may say it when greeted, or nothing when the

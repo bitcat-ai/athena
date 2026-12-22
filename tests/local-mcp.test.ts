@@ -136,6 +136,7 @@ test('unknown or mutating tools require a specific approval and readonly tasks c
     readonly: false,
     approve: async (request: any) => {
       approvals++;
+      assert.equal(request.action, 'mcp-write');
       assert.match(request.detail, /r42/);
       assert.doesNotMatch(request.detail, /PRIVATE/);
       return false;
@@ -154,6 +155,13 @@ test('unknown or mutating tools require a specific approval and readonly tasks c
   );
   await f.mcp.call('workbench_mcp_call', args, { ...context, approve: async () => true });
   assert.equal(f.calls.filter((x) => x.method === 'mcpServer/tool/call').length, 1);
+  const large = { ...args, arguments: { record: 'r'.repeat(16001) } };
+  await assert.rejects(f.mcp.call('workbench_mcp_call', large, context), /无法完整审阅/);
+  const automatic = { ...context, canSkipWriteReview: () => true };
+  await assert.rejects(f.mcp.call('workbench_mcp_call', large, { ...automatic, readonly: true }), /只读/);
+  await f.mcp.call('workbench_mcp_call', large, automatic);
+  assert.equal(approvals, 1);
+  assert.equal(f.calls.filter((x) => x.method === 'mcpServer/tool/call').length, 2);
 });
 
 test('lost replies are not retried and block subsequent mutations until user reconnects', async (t) => {
@@ -169,7 +177,7 @@ test('lost replies are not retried and block subsequent mutations until user rec
   const result = await f.mcp.call('workbench_mcp_call', args, context);
   assert.match(result.text, /结果未知/);
   assert.doesNotMatch(JSON.stringify([result, f.mcp.state()]), /CONFIG_SECRET/);
-  await assert.rejects(f.mcp.call('workbench_mcp_call', args, context), /上次 MCP 操作结果未知/);
+  await assert.rejects(f.mcp.call('workbench_mcp_call', args, { ...context, canSkipWriteReview: () => true }), /上次 MCP 操作结果未知/);
   assert.equal(f.calls.filter((x) => x.method === 'mcpServer/tool/call').length, 1);
 });
 

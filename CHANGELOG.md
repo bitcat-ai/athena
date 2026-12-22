@@ -1,5 +1,13 @@
 # 更新日志
 
+## 0.14.0 · 2026-12-22
+
+- 分栏和 Live 打字默认使用内置 Chromium。网页直接接收鼠标、键盘、输入法和滚动操作。
+- 点输入框旁的「Live 打字」，可在全屏网页底部输入指令。当前标签页的画面会随任务发给 Codex。需要本人操作时仍可补充指令。
+- 「设置 → 本机 Agent → Codex 权限」提供跟随 Codex、严格确认和 Bypass。未设置过免确认的用户默认跟随。切换时核对实际线程权限，减少当前页脚本重复确认。Bypass 可直接执行命令、修改文件、上传和写入已连接服务，仅在可信环境使用。详见[权限说明](https://github.com/bitcat-ai/athena/blob/v0.14.0/docs/approval-gates.md)。
+
+[下载 macOS Apple Silicon 安装包及 SHA-256 校验文件](https://github.com/bitcat-ai/athena/releases/tag/v0.14.0)
+
 ## 0.13.2 · 2026-12-01
 
 从上一个公开版 0.12.1 升级，可使用 0.13.0 中的业务知识包与 Coder 工作区交付流程、Skill 和 MCP 管理、网页预览时间线、内容压测和外观快改。各项用法见下方 0.13.0 记录。

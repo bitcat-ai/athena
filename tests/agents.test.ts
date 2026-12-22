@@ -21,6 +21,8 @@ async function fixture(
     holdInitialize?: boolean;
     holdThreadStart?: boolean;
     threadStartDelayMs?: number;
+    threadPermissions?: object;
+    resumedPermissions?: object;
     toolAggregatedOutput?: string;
     modelProtocol?: boolean;
     skillsResponse?: unknown;
@@ -63,14 +65,14 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     const watcher=fs.watch(${JSON.stringify(directory)},release);release();return;
   }
   if (request.method === 'thread/start' && options.modelProtocol) return send({id:request.id,result:{thread:{id:'thread-1'},model:p.model,reasoningEffort:p.config?.model_reasoning_effort}});
-  if (request.method === 'thread/start') return setTimeout(()=>send({id:request.id,result:{thread:{id:'thread-1'}}}),options.threadStartDelayMs||0);
+  if (request.method === 'thread/start') return setTimeout(()=>send({id:request.id,result:{thread:{id:p.ephemeral?'probe':'thread-1'},...options.threadPermissions}}),options.threadStartDelayMs||0);
   if (p.threadId?.startsWith('no-rollout-')) {
     const missing='no rollout found for thread id '+p.threadId;
     if(request.method==='thread/read') return send({id:request.id,error:{code:-32600,message:p.threadId==='no-rollout-auth'?'Permission denied':'thread not loaded: '+p.threadId}});
     if(request.method==='thread/resume') return send({id:request.id,error:{code:p.threadId==='no-rollout-code'?-32000:-32600,message:p.threadId==='no-rollout-wrong-id'?'no rollout found for thread id different':missing}});
   }
   if (request.method === 'thread/read') return send({id:request.id,result:{thread:{id:p.threadId,turns:p.threadId==='unused-warmed-thread'?[]:[{id:'existing-turn'}]}}});
-  if (request.method === 'thread/resume') return p.threadId==='thread-1' ? send({id:request.id,result:{thread:{id:'thread-1'}}}) : send({id:request.id,error:{code:-32602,message:'Thread not found'}});
+  if (request.method === 'thread/resume') return p.threadId==='thread-1' ? send({id:request.id,result:{thread:{id:'thread-1'},...options.resumedPermissions}}) : send({id:request.id,error:{code:-32602,message:'Thread not found'}});
   if (request.method === 'turn/start') {
     current='turn-'+(++turn); mode=(p.input.find(item=>item.type==='text')?.text || '').split('\\n')[0];
     if(mode==='pre-ack') {
@@ -1507,6 +1509,55 @@ test('saved sessions use thread/resume and retain restrictive runtime settings',
   assert.equal(resume.dynamicTools, undefined);
   assert.deepEqual(resume.config.mcp_servers, {});
   assert.equal(agent.sessionId, 'thread-1');
+});
+
+test('follow restores workspace defaults and rejects a sticky bypass on a resumed thread', async (t) => {
+  const defaults = { approvalPolicy: 'on-request', sandbox: { type: 'workspaceWrite' }, approvalsReviewer: 'user' };
+  for (const sticky of [false, true]) {
+    const f = await fixture({
+      threadPermissions: defaults,
+      resumedPermissions: sticky ? { ...defaults, approvalPolicy: 'never' } : defaults,
+    });
+    const agent = session(f, [], undefined, 'thread-1', { codexApprovalMode: 'follow' });
+    t.after(() => { agent.close(); return f.cleanup(); });
+    if (sticky) await assert.rejects(agent.prepare(), /未恢复到当前 Codex 权限/);
+    else {
+      await agent.prepare();
+      assert.equal(agent.codexPermissions?.approval, 'on-request');
+      assert.equal(agent.sessionId, 'thread-1');
+    }
+    const requests = await f.requests();
+    const probe = requests.find(r => r.method === 'thread/start').params;
+    assert.equal(probe.ephemeral, true);
+    assert.equal(probe.approvalPolicy, undefined);
+    assert.equal(probe.sandbox, undefined);
+    const resume = requests.find(r => r.method === 'thread/resume').params;
+    assert.equal(resume.approvalPolicy, 'on-request');
+    assert.equal(resume.sandbox, 'workspace-write');
+    assert.ok(!requests.some(r => r.method === 'turn/start'));
+  }
+});
+
+test('bypass requires confirmation from Codex and still surfaces explicit server requests', async (t) => {
+  for (const granted of [false, true]) {
+    const f = await fixture({ threadPermissions: {
+      approvalPolicy: 'never', sandbox: { type: granted ? 'dangerFullAccess' : 'readOnly' },
+      approvalsReviewer: 'user',
+    } });
+    const events: AgentEvent[] = [];
+    const agent = session(f, events, undefined, undefined, { codexApprovalMode: 'bypass' });
+    t.after(() => { agent.close(); return f.cleanup(); });
+    if (!granted) {
+      await assert.rejects(agent.prepare(), /未确认 Bypass/);
+      continue;
+    }
+    const sent = agent.send('approval');
+    await waitFor(() => events.some(e => e.type === 'approval'));
+    const request = events.find(e => e.type === 'approval')!.request;
+    assert.ok(!(await f.requests()).some(r => r.id === 100 && r.result));
+    agent.resolveApproval(request.id, false);
+    await sent;
+  }
 });
 
 test('a missing saved session does not silently replace conversation history', async (t) => {

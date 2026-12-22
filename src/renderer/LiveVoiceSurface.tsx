@@ -8,13 +8,14 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { Popover } from '@heroui/react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowExpand01Icon,
+  ArrowShrink01Icon,
   CallEnd01Icon,
   EarthIcon,
   KeyboardIcon,
-  MessageSquareIcon,
   Mic01Icon,
   MicOff01Icon,
   SidebarLeftIcon,
@@ -25,6 +26,7 @@ import type { GlyphKind } from '../shared/phase';
 import { PhaseGlyph } from './PhaseGlyph';
 import { ActionButton, Icon } from './ui';
 import { useLiveVoice, type LiveVoiceSession } from './use-live-voice';
+import type { LivePage } from './live-voice-client';
 import './live-voice.css';
 
 type VoiceMode = 'chat' | 'browser' | 'compact';
@@ -33,6 +35,7 @@ type Fragments = LiveVoiceSession['state']['transcripts'];
 
 interface VoiceSurfaceProps {
   conversationId: string;
+  page?: LivePage;
   mode: VoiceMode;
   browserOverlayRoot?: HTMLElement | null;
   composerOverlayRoot?: HTMLElement | null;
@@ -271,6 +274,7 @@ function voiceStatus(
 
 export function LiveVoiceSurface({
   conversationId,
+  page,
   onClose,
   onCallActiveChange,
   mode,
@@ -284,8 +288,9 @@ export function LiveVoiceSurface({
   onToggleWorkspace,
   onStopTask,
 }: VoiceSurfaceProps) {
-  const { state, config, configError, speaking, levels, start, mute, close, needsHangup } =
-    useLiveVoice(conversationId, onClose);
+  const { state, config, configError, speaking, levels, start, mute, close, needsHangup, sharePage, stopPage } =
+    useLiveVoice(conversationId, onClose, page);
+  const [confirmPage, setConfirmPage] = useState<LivePage>();
   const panel = useRef<HTMLElement>(null);
   const reducedMotion = useSyncExternalStore(
     observeMotionPreference,
@@ -337,6 +342,7 @@ export function LiveVoiceSurface({
       : state.status === 'idle'
         ? '重试结束通话'
         : '结束通话';
+  const retryAudio = Boolean(state.error && /（40[034]）/.test(state.error));
   const primary = inCall ? (
     <ActionButton
       className="live-round live-hangup"
@@ -351,13 +357,13 @@ export function LiveVoiceSurface({
     </ActionButton>
   ) : config?.configured ? (
     <ActionButton
-      className="live-round live-start"
+      className={retryAudio ? 'live-start live-setup' : 'live-round live-start'}
       size="md"
-      isIconOnly
-      aria-label="开始通话"
-      onPress={() => void start()}
+      isIconOnly={!retryAudio}
+      aria-label={retryAudio ? '仅语音重试' : '开始通话'}
+      onPress={() => void start(retryAudio)}
     >
-      <Icon icon={Mic01Icon} size={17} />
+      {retryAudio ? '仅语音重试' : <Icon icon={Mic01Icon} size={17} />}
     </ActionButton>
   ) : (
     <ActionButton
@@ -510,6 +516,7 @@ export function LiveVoiceSurface({
         {/* Subtitles float over the lower edge of the page and never take its clicks. */}
         <Subtitles turns={turns} speaking={speaking} />
         {errorLine}
+        {state.pageError && <p className="live-call-error" role="alert">{state.pageError}</p>}
         <motion.div
           className="live-bar-row"
           initial={reducedMotion ? false : { opacity: 0, y: 14 }}
@@ -519,16 +526,39 @@ export function LiveVoiceSurface({
           <div className="live-bar-identity">
             {orb}
             <span className="live-bar-name">
-              <strong>Athena</strong>
+              <strong>Athena Live</strong>
               {statusLine}
             </span>
             {wave}
           </div>
           {connected && !state.muted && turns.length === 0 && (
-            <span className="live-bar-hint">指着网页上的任何地方，说「把这个…」</span>
+            <span className="live-bar-hint">指向网页上的内容，告诉 Athena 你想做什么</span>
           )}
           <div className="live-bar-actions">
             {timer}
+            {state.sharingPage ? (
+              <ActionButton variant="primary" size="md" onPress={stopPage}>
+                <Icon icon={StopIcon} size={14} /> 停止共享此页
+              </ActionButton>
+            ) : connected && state.canSharePage && page && !state.muted ? (
+              <Popover isOpen={confirmPage === page} onOpenChange={(open) => setConfirmPage(open ? page : undefined)}>
+                <ActionButton variant="secondary" size="md"><Icon icon={EarthIcon} size={16} />共享此页</ActionButton>
+                <Popover.Content placement="top end" offset={10} className="live-page-confirm">
+                  <Popover.Dialog>
+                    <Popover.Heading>让 Athena 实时看见此页？</Popover.Heading>
+                    <p>当前网页的可见内容和指针将实时发送给 OpenAI，按视频通话计费。请先隐藏敏感信息。</p>
+                    <p>切换页面、收起网页或静音时自动停止。</p>
+                    <div>
+                      <ActionButton onPress={() => setConfirmPage(undefined)}>取消</ActionButton>
+                      <ActionButton variant="primary" onPress={() => {
+                        setConfirmPage(undefined);
+                        void sharePage();
+                      }}>开始共享此页</ActionButton>
+                    </div>
+                  </Popover.Dialog>
+                </Popover.Content>
+              </Popover>
+            ) : null}
             <ActionButton
               className="live-round live-quiet"
               isIconOnly
@@ -547,7 +577,7 @@ export function LiveVoiceSurface({
               aria-label="返回语音对话"
               onPress={onToggleBrowser}
             >
-              <Icon icon={MessageSquareIcon} size={17} />
+              <Icon icon={ArrowShrink01Icon} size={17} />
             </ActionButton>
             {exitButton}
             {muteButton}

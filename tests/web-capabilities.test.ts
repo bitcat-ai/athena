@@ -7,6 +7,160 @@ import { liveWeb, refOf, until, webFixture, type WebFixture } from './web-fixtur
 
 const options = { skip: !liveWeb, timeout: 120000 };
 const log = (f: WebFixture) => f.state(`document.querySelector('#log').textContent`);
+
+// A person can name controls once the initial page (including its iframe) has painted.
+async function visibleLab() {
+  let painted: number | undefined;
+  const f = await webFixture('/lab', (frame) => {
+    if (frame.data) painted = frame.epoch;
+  });
+  try {
+    await until(() => !f.browser.getState().loading && painted === f.browser.getSurfaceEpoch());
+    return f;
+  } catch (error) {
+    await f.cleanup();
+    throw error;
+  }
+}
+
+test(
+  'an explicitly named control is actionable on the first turn and only new page text is evidence',
+  options,
+  async () => {
+    const f = await visibleLab();
+    try {
+      await f.state(`document.querySelector('#name').value='private form content';
+      document.body.insertAdjacentHTML('beforeend','<button>Duplicate</button><a href="#">Duplicate</a>');true`);
+      f.browser.allowAgentControl();
+      const { context } = await f.runtime.beginTask(
+        'initial-controls',
+        false,
+        false,
+        false,
+        '填写 Name，点击 Count，看看 Duplicate',
+      );
+      const page = JSON.parse(context.match(/<web_browser_context>\n([^\n]+)/)![1]).currentPage
+        .pageId;
+      const targets = context.match(/<web_action_targets>([\s\S]*?)<\/web_action_targets>/)?.[1];
+      assert(targets, 'expected live action refs');
+      assert.doesNotMatch(targets, /Duplicate|private form content|Secret|Download report/);
+      const name = refOf(targets, 'Name');
+      const count = refOf(targets, 'Count');
+      const field = await f.call('web_act', { page, kind: 'fill', ref: name, value: 'Athena' });
+      assert.match(field.text, /当前值 "Athena"/);
+      const clicked = await f.call('web_act', { page, kind: 'click', ref: count });
+      assert.equal(await log(f), 'count 1 detail 1');
+      const receipt = clicked.text.match(/Athena observationId: ([a-f0-9-]+)/)?.[1];
+      assert(receipt);
+      const check = (evidence: string) =>
+        f.runtime.callTool('web_checkpoint', {
+          observationId: receipt,
+          outcome: 'verified',
+          summary: 'count changed',
+          evidence,
+        });
+      assert((await check('idle')).isError, 'deleted text is not evidence');
+      assert((await check('已执行 click')).isError, 'dispatch alone is not evidence');
+      assert(!(await check('count 1 detail 1')).isError);
+      const truncated = await f.call('web_act', { page, kind: 'click', ref: count, diff: 12 });
+      assert.doesNotMatch(truncated.text, /observationId/);
+      assert((await check('count 1 detail 1')).isError, 'a later action invalidates the receipt');
+      const sensitive = await f.call('web_act', {
+        page,
+        kind: 'click',
+        ref: count,
+        sensitive: true,
+      });
+      assert.doesNotMatch(sensitive.text, /observationId/);
+      await f.runtime.finishTask('initial-controls');
+      const ask = await f.runtime.beginTask('question', false, false, true, '点击 Count 吗？');
+      assert.doesNotMatch(ask.context, /web_action_targets/);
+    } finally {
+      await f.cleanup();
+    }
+  },
+);
+
+test(
+  'a suggested click must still match the live page and respect human takeover',
+  options,
+  async () => {
+    const f = await visibleLab();
+    try {
+      for (const change of ['duplicate', 'rename', 'route', 'takeover']) {
+        f.browser.allowAgentControl();
+        const { context } = await f.runtime.beginTask(change, false, false, false, '点击 Count');
+        const page = JSON.parse(context.match(/<web_browser_context>\n([^\n]+)/)![1]).currentPage
+          .pageId;
+        const ref = refOf(context, 'Count');
+        if (change === 'duplicate') {
+          await f.state(
+            `document.body.insertAdjacentHTML('beforeend', '<button id="other">Count</button>');true`,
+          );
+        } else if (change === 'rename') {
+          await f.state(`document.querySelector('#count').textContent='Submit'`);
+        } else if (change === 'route') {
+          await f.state("history.pushState({}, '', '/other-record'); true");
+          await until(() => f.browser.getState().url.endsWith('/other-record'));
+        } else {
+          await f.browser.dispatchInput({ type: 'wheel', x: 50, y: 50, deltaX: 0, deltaY: 80 });
+        }
+        const result = await f.runtime.callTool('web_act', {
+          page,
+          kind: 'click',
+          ref,
+          diff: 'none',
+        });
+        assert(result.isError, change);
+        assert.equal(await log(f), 'idle');
+        await f.runtime.finishTask(change, false);
+        await f.state(
+          `document.querySelector('#other')?.remove(); document.querySelector('#count').textContent='Count'`,
+        );
+      }
+    } finally {
+      await f.cleanup();
+    }
+  },
+);
+
+test(
+  'a live ticker cannot stall a field readback and a delayed click result is still observed',
+  options,
+  async () => {
+    const f = await webFixture();
+    try {
+      const { page } = await f.begin('field-ticker');
+      const snapshot = await f.call('web_snapshot', { page });
+      await f.state(
+        `window.ticker=setInterval(()=>document.querySelector('#bottom').textContent=String(Date.now()),15); true`,
+      );
+      const started = performance.now();
+      const result = await f.call('web_act', {
+        page,
+        kind: 'fill',
+        ref: refOf(snapshot.text, 'Name'),
+        value: 'sample',
+      });
+      const elapsed = performance.now() - started;
+      assert.match(result.text, /当前值 "sample"/);
+      assert.match(result.text, /仍在加载或持续变化/);
+      assert.doesNotMatch(result.text, /observationId/);
+      assert(elapsed < 500, `local fill waited ${elapsed}ms for unrelated changes`);
+      await f.state(`clearInterval(window.ticker);
+      document.querySelector('#count').onclick=()=>setTimeout(()=>document.querySelector('#log').textContent='saved later',65);
+      true`);
+      const click = await f.call('web_act', {
+        page,
+        kind: 'click',
+        ref: refOf(snapshot.text, 'Count'),
+      });
+      assert.match(click.text, /saved later/);
+    } finally {
+      await f.cleanup();
+    }
+  },
+);
 const box = (f: WebFixture, selector: string) =>
   f.state(
     `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { left: Math.round(r.x), top: Math.round(r.y), x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`,

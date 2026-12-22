@@ -1,3 +1,5 @@
+import type { BrowserLink, NativeBrowser } from './native-browser';
+import type { BrowserLogin } from './browser-login';
 import { validateElementControls, controlProperties } from '../shared/element-controls';
 import { PAGE_REMIXES } from '../shared/page-remix';
 import { PAGE_STRESSES, readStressIssues, type StressResult } from '../shared/page-stress';
@@ -496,6 +498,7 @@ export async function discoverChrome(explicit?: string): Promise<string | undefi
 }
 
 interface BrowserOptions {
+  native?: NativeBrowser;
   storageDir: string;
   binaryPath?: string;
   onState: (state: BrowserState) => void;
@@ -531,7 +534,7 @@ interface DownloadEntry {
 }
 interface TabSession {
   info: BrowserTab;
-  page: CdpConnection;
+  page: BrowserLink;
   mainFrameId: string;
   frames: Map<string, FrameContext>;
   channels: Set<BrowserChannel>;
@@ -548,6 +551,8 @@ interface TabSession {
   /** The page outline read ahead of the next turn, with the document it describes. */
   outline?: { text: string; url: string; activation: number; at: number };
   outlineTimer?: ReturnType<typeof setTimeout>;
+  readingAhead?: boolean;
+  clickFeedback?: boolean;
   /** In-flight page work that native web tools wait out before observing. */
   requests: Map<string, number>;
   loadingFrames: Set<string>;
@@ -615,7 +620,7 @@ export class BrowserRuntime {
   private profileLease?: Awaited<ReturnType<typeof lockBrowserProfile>>;
   private recoveredPid?: number;
   private recoveredTargets = new Set<string>();
-  private browser?: CdpConnection;
+  private browser?: BrowserLink;
   private endpoint = '';
   private tabs = new Map<string, TabSession>();
   private attaching = new Map<string, Promise<TabSession>>();
@@ -637,6 +642,7 @@ export class BrowserRuntime {
   private frameLeases = 0;
   /** Someone is looking at the pane: the app window has focus. */
   private attended = false;
+  private directTab?: string;
   private starting?: Promise<void>;
   private stopping?: Promise<void>;
   private disposed = false;
@@ -750,6 +756,58 @@ export class BrowserRuntime {
     this.surfaceEpoch++;
     this.surfaceChangedAt = Date.now();
   }
+  /** Direct browsing needs no mirror. Sample only for an explicit Live request or a tool result. */
+  async refreshLiveFrame(id: string) {
+    if (this.directTab !== id) return;
+    await this.serialize(() => this.captureFrame(this.requireActive(id), true), true);
+  }
+
+  private async captureFrame(tab: TabSession, force = false) {
+    const epoch = this.surfaceEpoch,
+      sequence = this.frameSequence;
+    if (
+      this.activeTabId !== tab.info.id ||
+      this.state.loading ||
+      (!force && this.publishedEpoch === epoch)
+    )
+      return;
+    const metrics = await tab.page.call('Page.getLayoutMetrics');
+    if (epoch !== this.surfaceEpoch || this.activeTabId !== tab.info.id) return;
+    const { data } = await tab.page.call('Page.captureScreenshot', {
+      format: 'jpeg',
+      quality: 88,
+      captureBeyondViewport: false,
+      clip: {
+        x: metrics.cssVisualViewport?.pageX || 0,
+        y: metrics.cssVisualViewport?.pageY || 0,
+        width: this.width,
+        height: this.height,
+        scale: Math.min(
+          1,
+          this.captureSize.width / (this.width * 2),
+          this.captureSize.height / (this.height * 2),
+        ),
+      },
+    });
+    if (
+      this.disposed ||
+      this.activeTabId !== tab.info.id ||
+      epoch !== this.surfaceEpoch ||
+      sequence !== this.frameSequence
+    )
+      return;
+    this.publishedEpoch = epoch;
+    this.options.onFrame({
+      data: `data:image/jpeg;base64,${data}`,
+      width: this.width,
+      height: this.height,
+      tabId: tab.info.id,
+      epoch,
+      sequence: ++this.frameSequence,
+      capturedAt: Date.now(),
+    });
+  }
+
   /** Invisible document changes may not paint. Refresh once, then fan out the same frame. */
   private refreshUnpaintedSurface(tab: TabSession): void {
     if (!this.browser) return;
@@ -771,51 +829,7 @@ export class BrowserRuntime {
           return;
         this.refreshingFrame = true;
         const requestedEpoch = this.surfaceEpoch;
-        void this.serialize(async () => {
-          const epoch = this.surfaceEpoch,
-            sequence = this.frameSequence;
-          if (
-            this.activeTabId !== tab.info.id ||
-            this.state.loading ||
-            this.publishedEpoch === epoch
-          )
-            return;
-          const metrics = await tab.page.call('Page.getLayoutMetrics');
-          if (epoch !== this.surfaceEpoch || this.activeTabId !== tab.info.id) return;
-          const { data } = await tab.page.call('Page.captureScreenshot', {
-            format: 'jpeg',
-            quality: 88,
-            captureBeyondViewport: false,
-            clip: {
-              x: metrics.cssVisualViewport?.pageX || 0,
-              y: metrics.cssVisualViewport?.pageY || 0,
-              width: this.width,
-              height: this.height,
-              scale: Math.min(
-                1,
-                this.captureSize.width / (this.width * 2),
-                this.captureSize.height / (this.height * 2),
-              ),
-            },
-          });
-          if (
-            this.disposed ||
-            this.activeTabId !== tab.info.id ||
-            epoch !== this.surfaceEpoch ||
-            sequence !== this.frameSequence
-          )
-            return;
-          this.publishedEpoch = epoch;
-          this.options.onFrame({
-            data: `data:image/jpeg;base64,${data}`,
-            width: this.width,
-            height: this.height,
-            tabId: tab.info.id,
-            epoch,
-            sequence: ++this.frameSequence,
-            capturedAt: Date.now(),
-          });
-        }, true)
+        void this.serialize(() => this.captureFrame(tab), true)
           .catch((error) =>
             this.log(tab, 'frame.refresh', error instanceof Error ? error.message : error),
           )
@@ -833,6 +847,8 @@ export class BrowserRuntime {
   }
   async setSharedTab(tabId?: string): Promise<void> {
     this.sharedTab = tabId;
+    if (tabId) this.layoutNative(tabId);
+    if (this.options.native) await this.interceptNativeChooser();
     this.sharedOrigin = tabId ? new URL(this.requireActive(tabId).info.url).origin : undefined;
     this.sharedFrameOrigins.clear();
     if (tabId)
@@ -1036,6 +1052,7 @@ export class BrowserRuntime {
     const tab = this.tabs.get(this.activeTabId);
     return structuredClone({
       ...this.state,
+      nativeView: !!this.options.native,
       viewport: {
         width: this.width,
         height: this.height,
@@ -1266,12 +1283,13 @@ export class BrowserRuntime {
     this.update({ status: 'starting', binaryPath: binary, error: undefined });
     this.profileLease = await lockBrowserProfile(this.options.storageDir);
     this.checkStarting();
-    const recovered = await findOrphanChrome(profile, binary, previousPid);
+    const native = this.options.native;
+    const recovered = native ? undefined : await findOrphanChrome(profile, binary, previousPid);
     this.checkStarting();
     this.recoveredPid = recovered?.pid;
-    this.endpoint = recovered?.endpoint ?? (await this.launchChrome(profile, binary));
+    this.endpoint = native ? await native.start() : recovered?.endpoint ?? (await this.launchChrome(profile, binary));
     this.checkStarting();
-    const connection = await CdpConnection.connect(this.endpoint);
+    const connection: BrowserLink = native ?? await CdpConnection.connect(this.endpoint);
     this.browser = connection;
     this.checkStarting();
     if (recovered) {
@@ -1458,12 +1476,16 @@ export class BrowserRuntime {
   }
   private async attachTabInternal(info: any): Promise<TabSession> {
     const owner = this.browser;
-    const host = new URL(this.endpoint).host;
-    const target = await this.until(async () => {
-      const all = (await (await fetch(`http://${host}/json/list`)).json()) as any[];
-      return all.find((item) => item.id === info.targetId && item.webSocketDebuggerUrl);
-    });
-    const page = await CdpConnection.connect(target.webSocketDebuggerUrl);
+    let page: BrowserLink;
+    if (this.options.native) page = this.options.native.page(info.targetId);
+    else {
+      const host = new URL(this.endpoint).host;
+      const target = await this.until(async () => {
+        const all = (await (await fetch(`http://${host}/json/list`)).json()) as any[];
+        return all.find((item) => item.id === info.targetId && item.webSocketDebuggerUrl);
+      });
+      page = await CdpConnection.connect(target.webSocketDebuggerUrl);
+    }
     if (this.disposed || this.browser !== owner) {
       page.close();
       throw new Error('浏览器连接已改变，请重试。');
@@ -1619,6 +1641,17 @@ export class BrowserRuntime {
       if (!frame || frame.channel !== channel) return;
       try {
         const payload = JSON.parse(p.payload);
+        if (payload.kind === 'click-feedback') {
+          if (tab.source === 'agent' && payload.source === 'agent' && frame.documentId === payload.docId)
+            tab.clickFeedback = true;
+          return;
+        }
+        if (payload.kind === 'outline-dirty') {
+          if (this.attended && this.activeTabId === tab.info.id && !tab.info.loading &&
+              frame.id === tab.mainFrameId && frame.documentId === payload.docId && !tab.outlineTimer)
+            this.preloadOutline(tab, 50);
+          return;
+        }
         if (payload.kind === 'layout-invalidated') {
           if (payload.docId === frame.documentId && typeof payload.editId === 'string') {
             const index = tab.edits.findIndex(
@@ -1814,6 +1847,7 @@ export class BrowserRuntime {
         this.log(tab, 'dialog', '页面弹窗等待网页任务处理');
         return;
       }
+      if (this.options.native && !this.sharedTab && p.hasBrowserHandler) return;
       this.log(tab, 'dialog', '页面弹窗已关闭；请在页面控件中完成交互。');
       void channel.call('Page.handleJavaScriptDialog', { accept: false }).catch(() => {});
     });
@@ -1872,8 +1906,9 @@ export class BrowserRuntime {
       tab.pendingFrames.add(setup);
     });
     await channel.call('Page.enable');
-    // The browser is headless: an unanswered native chooser could never be completed.
-    await channel.call('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => {});
+    // The headless backend has no human file chooser.
+    if (!this.options.native || this.nativeAgentActive || this.sharedTab)
+      await channel.call('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => {});
     await channel.call('DOM.enable');
     const tree = await channel.call('Page.getFrameTree');
     const walk = (node: any, parentId?: string) => {
@@ -2064,6 +2099,7 @@ export class BrowserRuntime {
     } catch {}
   }
   private async startScreencast(tab: TabSession): Promise<void> {
+    if (this.directTab === tab.info.id) return;
     await tab.page.call('Page.startScreencast', {
       format: 'jpeg',
       quality: 88,
@@ -2115,6 +2151,8 @@ export class BrowserRuntime {
       this.clearTabRefs(previous);
     }
     this.activeTabId = tab.info.id;
+    this.directTab = undefined;
+    this.options.native?.activate(tab.info.id);
     tab.activation++;
     tab.source = source;
     this.clearTabRefs(tab);
@@ -2142,8 +2180,14 @@ export class BrowserRuntime {
     this.previewAllowed = true;
     this.agentNeedsObservation = false;
   }
+  private async interceptNativeChooser() {
+    const enabled = this.nativeAgentActive || Boolean(this.sharedTab);
+    await Promise.allSettled([...this.tabs.values()].map(tab =>
+      tab.page.call('Page.setInterceptFileChooserDialog', { enabled })));
+  }
   async setNativeAgentActive(value: boolean): Promise<void> {
     this.nativeAgentActive = value;
+    if (this.options.native) await this.interceptNativeChooser();
     if (!value) {
       const dialogs = [...this.pendingDialogs.values()];
       this.pendingDialogs.clear();
@@ -2184,7 +2228,10 @@ export class BrowserRuntime {
         const tab = this.tabs.get(targetId);
         if (!tab) throw new Error('目标页已关闭，请重新获取页面');
         if (!readonly) await this.activateTab(tab, 'agent');
-        if (!readonly) await this.setSource(tab, 'agent');
+        if (!readonly) {
+          await this.setSource(tab, 'agent');
+          tab.clickFeedback = false;
+        }
       }
       guard();
       const releaseFrames = readonly ? undefined : this.leaseFrames();
@@ -2200,6 +2247,10 @@ export class BrowserRuntime {
           await this.bringToFront(active).catch(() => {});
       }
     });
+  }
+  async handPageToUser(targetId: string) {
+    if (this.activeTabId !== targetId) await this.followNativeTarget(targetId);
+    await this.serialize(() => this.setSource(this.requireActive(targetId), 'human'));
   }
   followNativeTarget(targetId: string): Promise<void> {
     return this.performNative(targetId, async () => {});
@@ -2239,12 +2290,15 @@ export class BrowserRuntime {
   }
   private framesQuiet(
     tab: TabSession,
-    idle: number,
+    action: 'input' | 'interaction' | undefined,
     timeout: number,
   ): Promise<'quiet' | 'noisy' | 'retry'> {
     const check = (async () => {
+      // The click and the page's feedback arrive over different CDP connections.
+      const frames = await this.collectFrames(tab);
+      const idle = action === 'input' || (action === 'interaction' && tab.clickFeedback) ? 40 : 80;
       const results = await Promise.all(
-        (await this.collectFrames(tab)).map((frame) =>
+        frames.map((frame) =>
           this.bridge<boolean>(
             tab,
             frame,
@@ -2386,22 +2440,26 @@ export class BrowserRuntime {
     const ahead = tab.outline;
     // A page that was read when it loaded never holds up the turn: the fresh reading wins when
     // it is quick, and the earlier one is used, marked with its age, when the page is busy.
-    if (ahead && ahead.activation === tab.activation && ahead.url === tab.info.url)
-      return Promise.race([
-        fresh.then((text) => text ?? ahead.text),
-        wait(200).then(
-          () =>
-            `（此摘要读取于 ${Math.max(1, Math.round((Date.now() - ahead.at) / 1000))} 秒前，页面此后可能有变化）\n${ahead.text}`,
-        ),
-      ]);
+    if (ahead && ahead.activation === tab.activation && ahead.url === tab.info.url) {
+      const budget = Date.now() - ahead.at < 2000 ? 40 : 200;
+      const current = await Promise.race([fresh, wait(budget).then(() => undefined)]);
+      if (this.tabs.get(targetId) !== tab || ahead.activation !== tab.activation || ahead.url !== tab.info.url)
+        return undefined;
+      if (current) return current;
+      const age = Math.max(0, Date.now() - ahead.at);
+      return `（此摘要读取于 ${age} 毫秒前，页面此后可能有变化）\n${ahead.text.slice(0, limit + 200)}`;
+    }
     // A renderer blocked by a dialog never answers.
     return Promise.race([fresh, wait(800).then(() => undefined)]);
   }
   private readOutline(tab: TabSession, limit = PAGE_OUTLINE_LIMIT): Promise<string | undefined> {
     const activation = tab.activation;
+    const url = tab.info.url;
+    const at = Date.now();
+    const current = () => this.tabs.get(tab.info.id) === tab && tab.activation === activation && tab.info.url === url;
     return (async () => {
       const frame = (await this.collectFrames(tab)).find((item) => item.id === tab.mainFrameId);
-      if (!frame || !/^https?:/.test(frame.url || tab.info.url)) return undefined;
+      if (!current() || !frame || !/^https?:/.test(frame.url || tab.info.url)) return undefined;
       const text = await this.bridge<string>(
         tab,
         frame,
@@ -2409,51 +2467,66 @@ export class BrowserRuntime {
       );
       if (typeof text !== 'string' || !text) return undefined;
       const outline = redactBrowserText(text, limit + 200);
-      if (this.tabs.get(tab.info.id) === tab && tab.activation === activation) {
-        tab.outline = { text: outline, url: tab.info.url, activation, at: Date.now() };
+      if (!current()) return undefined;
+      if (limit === PAGE_OUTLINE_LIMIT && (!tab.outline || at >= tab.outline.at)) {
+        tab.outline = { text: outline, url, activation, at };
         const hints = pageHints(
           pageFacts(
             await this.bridge(tab, frame, 'globalThis.__workbenchPage.facts()').catch(() => undefined),
           ),
         );
-        if (JSON.stringify(hints) !== JSON.stringify(tab.info.hints ?? []))
+        if (current() && tab.outline.at === at && JSON.stringify(hints) !== JSON.stringify(tab.info.hints ?? []))
           this.updateTab(tab, { hints });
       }
-      return outline;
+      return current() ? outline : undefined;
     })().catch(() => undefined);
   }
   /** Reads the page as soon as it settles, so the next request about it starts already informed. */
-  private preloadOutline(tab: TabSession): void {
+  private preloadOutline(tab: TabSession, delay = 400): void {
     clearTimeout(tab.outlineTimer);
     tab.outlineTimer = setTimeout(() => {
+      tab.outlineTimer = undefined;
       if (this.disposed || this.tabs.get(tab.info.id) !== tab || this.pendingDialogs.has(tab.info.id))
         return;
-      void this.readOutline(tab);
-    }, 400);
+      if (tab.readingAhead) return this.preloadOutline(tab);
+      tab.readingAhead = true;
+      void this.readOutline(tab).finally(() => { tab.readingAhead = false; });
+    }, delay);
   }
   /** Waits until loading, fresh requests and DOM changes stop. Resolves false when the page stays busy. */
-  async nativeSettle(targetId: string, timeout = 3000): Promise<boolean> {
+  async nativeSettle(
+    targetId: string,
+    timeout = 3000,
+    action?: 'input' | 'interaction',
+  ): Promise<boolean> {
     const deadline = Date.now() + timeout;
-    // The action's first request or navigation needs a moment to start.
-    await wait(30);
+    // For a direct action the quiet observer can cover the first network/navigation events.
+    // Navigation, uploads and scripts retain their original start-up grace period.
+    if (!action) await wait(30);
     while (Date.now() < deadline) {
       const tab = this.tabs.get(targetId);
       if (!tab || this.pendingDialogs.has(targetId)) return true;
       if (this.tabBusy(tab)) {
+        action = undefined;
         await wait(25);
         continue;
       }
+      const activation = tab.activation;
       const state = await this.framesQuiet(
         tab,
-        80,
-        Math.max(100, Math.min(600, deadline - Date.now())),
+        action,
+        Math.max(100, Math.min(action === 'input' ? 180 : 600, deadline - Date.now())),
       );
       if (this.pendingDialogs.has(targetId)) return true;
-      if (state === 'retry') {
+      if (state === 'retry' || activation !== tab.activation) {
+        action = undefined;
         await wait(25);
         continue;
       }
-      if (this.tabBusy(tab)) continue;
+      if (this.tabBusy(tab)) {
+        action = undefined;
+        continue;
+      }
       // A page that animates its DOM forever is as settled as it will get.
       return state === 'quiet';
     }
@@ -2554,6 +2627,84 @@ export class BrowserRuntime {
   nativePage(targetId: string): { title: string; url: string; width: number; height: number } {
     const tab = this.nativeTab(targetId);
     return { title: tab.info.title, url: tab.info.url, width: this.width, height: this.height };
+  }
+  /** A local form submission by the user cannot queue behind a model waiting for that user. */
+  fillLoginFromUser(targetId: string, login: BrowserLogin, check: () => void) {
+    const generation = this.leaseGeneration;
+    const epoch = this.surfaceEpoch;
+    return this.serialize(() => this.writeLogin(targetId, login, () => {
+      check();
+      if (this.leaseGeneration !== generation || epoch !== this.surfaceEpoch)
+        throw new Error('页面已改变，请确认当前登录页');
+    }));
+  }
+
+  fillLogin(targetId: string, login: BrowserLogin, check: () => void) {
+    return this.writeLogin(targetId, login, () => {
+      check();
+      if (!this.agentAllowed) throw new Error('用户已接管浏览器，操作已停止');
+    });
+  }
+
+  /** CDP carries values as arguments, never as script source. */
+  private async writeLogin(targetId: string, login: BrowserLogin, check: () => void) {
+    const tab = this.requireActive(targetId);
+    const frame = this.mainFrame(tab);
+    const prepared = await this.prepareFrame(tab, frame);
+    check();
+    this.assertActor();
+    this.assertPreparedContext(tab, frame, prepared);
+    if (
+      this.sharedTab ||
+      this.requireActive(targetId) !== tab ||
+      tab.info.loading ||
+      this.pendingDialogs.has(targetId) ||
+      new URL(tab.info.url).origin !== login.origin
+    )
+      throw new Error('登录页面已变化，请重新核对');
+    const result = await prepared.channel.call('Runtime.callFunctionOn', {
+      functionDeclaration:
+        'function (fields) { return globalThis.__workbenchPage.fillLogin(fields) }',
+      executionContextId: prepared.contextId,
+      arguments: [{ value: login }],
+      returnByValue: true,
+    });
+    this.assertPreparedContext(tab, frame, prepared);
+    if (result.exceptionDetails) throw new Error('无法核对登录表单，请重新观察页面');
+    return result.result.value as 'filled' | 'changed' | 'form' | 'site' | 'account';
+  }
+  async loginIndicators(targetId: string, inputsOnly = false) {
+    const tab = this.tabs.get(targetId);
+    const frame = tab?.frames.get(tab.mainFrameId);
+    if (
+      !tab ||
+      !frame ||
+      this.activeTabId !== targetId ||
+      this.sharedTab ||
+      tab.info.loading ||
+      this.pendingDialogs.has(targetId)
+    )
+      return;
+    const activation = tab.activation;
+    const url = tab.info.url;
+    const epoch = this.surfaceEpoch;
+    const probe = this.bridge<{ exit?: string; menu?: string; needsInput: boolean; passwordEmpty?: boolean }>(
+      tab,
+      frame,
+      `globalThis.__workbenchPage.loginIndicators(${inputsOnly})`,
+    ).catch(() => undefined);
+    // A blocked renderer may not answer. Skip its optional Live image instead of delaying the task.
+    const indicators = await Promise.race([probe, wait(inputsOnly ? 120 : 500).then(() => undefined)]);
+    if (
+      this.tabs.get(targetId) === tab &&
+      this.activeTabId === targetId &&
+      !this.sharedTab &&
+      tab.activation === activation &&
+      tab.info.url === url &&
+      this.surfaceEpoch === epoch &&
+      !tab.info.loading
+    )
+      return indicators;
   }
   /** Captures with sensitive fields covered. Output pixels are CSS pixels unless `scale` is device. */
   async nativeScreenshot(
@@ -3310,6 +3461,31 @@ export class BrowserRuntime {
     );
     return element ? this.expose(tab, frame, element, offset) : null;
   }
+  layoutNative(id: string, bounds?: Electron.Rectangle, mirror = true, pointer = false) {
+    if (id !== this.activeTabId || !this.options.native || this.disposed) return;
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    const visible = this.options.native.layout(id, this.state.inspecting || this.sharedTab ? undefined : bounds, pointer);
+    const direct = visible && !mirror ? id : undefined;
+    if (direct === this.directTab) return;
+    this.directTab = direct;
+    if (direct) {
+      void tab.page.call('Page.stopScreencast').catch(() => {});
+    } else {
+      this.publishedEpoch = -1;
+      void this.startScreencast(tab).catch(() => {});
+      this.refreshUnpaintedSurface(tab);
+    }
+  }
+
+  nativeInteraction(id: string, reason: string) {
+    if (this.activeTabId !== id || this.sharedTab || this.disposed) return;
+    this.humanTakeover(reason);
+    this.boostFrames();
+    const tab = this.tabs.get(id);
+    if (tab && tab.source !== 'human') void this.setSource(tab, 'human').catch(() => {});
+  }
+
   dispatchInput(input: BrowserInput): Promise<void> {
     if (!input || typeof input !== 'object')
       return Promise.reject(new Error('Invalid browser input'));
@@ -3592,6 +3768,7 @@ export class BrowserRuntime {
     return this.serialize(() => this.setInspectInternal(this.requireActive(id), !!enabled));
   }
   private async setInspectInternal(tab: TabSession, enabled: boolean): Promise<void> {
+    if (enabled) this.layoutNative(tab.info.id);
     const frames = await this.collectFrames(tab);
     await Promise.all(
       frames.map((frame) =>
@@ -5107,7 +5284,7 @@ export class BrowserRuntime {
       ),
       tool(
         'guide',
-        '带用户亲手完成页面上的操作：按 steps 的顺序在当前页面逐步高亮目标并在旁边显示说明，由用户自己点击或填写，你不操作页面。适合用户想学会或想自己完成的流程，以及登录、确认付款、填写个人信息这类只应由用户亲手完成的步骤。note 是给用户看的一句话；用 selector（依据 web_page_outline 或 workbench_browser_query 的结果）或 text（按钮、链接、输入框标签上的可见文字）指明位置，两者可同时给出。click 步骤在用户点击高亮处后自动进入下一步，input 步骤在用户填写后进入下一步，look 步骤只是讲解。跨页面的流程可以一次写完，说明会跟着用户进入下一个页面。调用会一直等到用户走完、结束或点“交给 Athena”才返回，返回每一步的结果和当前页面；之后先重新读取页面再继续。started 为 false 表示第一步的位置没找到、页面上没有显示任何内容，按 reason 修正后重试。不会读取或返回用户填写的内容。',
+        '带用户亲手完成页面上的操作：按 steps 的顺序在当前页面逐步高亮目标并在旁边显示说明，由用户自己点击或填写，你不操作页面。适合用户想学会或想自己完成的流程，以及确认付款、填写个人敏感信息等本人操作。普通登录入口和指定的账号选择可用 web_act，本轮本机登录信息用 web_fill_login 填写。仍需本人验证时用 web_request_human_help。note 是给用户看的一句话；用 selector（依据 web_page_outline 或 workbench_browser_query 的结果）或 text（按钮、链接、输入框标签上的可见文字）指明位置，两者可同时给出。click 步骤在用户点击高亮处后自动进入下一步，input 步骤在用户填写后进入下一步，look 步骤只是讲解。跨页面的流程可以一次写完，说明会跟着用户进入下一个页面。调用会一直等到用户走完、结束或点“交给 Athena”才返回，返回每一步的结果和当前页面；之后先重新读取页面再继续。started 为 false 表示第一步的位置没找到、页面上没有显示任何内容，按 reason 修正后重试。不会读取或返回用户填写的内容。',
         {
           title: {
             type: 'string',
@@ -5753,7 +5930,7 @@ export class BrowserRuntime {
       } catch {}
     }
     const previousEndpoint = this.endpoint;
-    connection?.close();
+    (connection ?? this.options.native)?.close();
     this.endpoint = '';
     // Let Chromium flush the owned profile before another instance can reuse it.
     if (child?.pid && !handoff) {

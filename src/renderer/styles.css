@@ -3038,6 +3038,14 @@ select {
 .runtime-defaults .settings-card-caption {
   margin: -4px 0 14px;
 }
+.codex-permissions .settings-card-caption {
+  margin: 2px 0 7px;
+  line-height: 1.55;
+}
+.codex-permissions .settings-card-caption[role='status'] {
+  color: var(--secondary);
+}
+.codex-permissions .choice-select,
 .runtime-defaults .choice-select {
   width: 220px;
   max-width: 60%;
@@ -3340,12 +3348,17 @@ html[data-theme='dark'] .composer [data-slot='prompt-input-shell'] {
   -webkit-app-region: drag;
 }
 .browser-pane[data-voice-focus] .browser-navigation {
+  display: grid;
+  grid-template-columns: minmax(175px, 1fr) minmax(0, 720px) minmax(175px, 1fr);
   min-height: 50px;
-  padding-block: 6px;
+  gap: 7px;
+  padding: 6px 16px;
 }
-.browser-pane[data-voice-focus] .address-field {
-  max-width: 720px;
-  margin-inline: auto;
+.browser-pane[data-voice-focus] .nav-buttons {
+  margin-inline-start: 70px;
+}
+.browser-pane[data-voice-focus] .live-browser-tools {
+  justify-self: end;
 }
 .workspace-panels[data-live-layout='browser'] :is(button, input, [role='tab'], .address-field, .live-bar-anchor) {
   -webkit-app-region: no-drag;

@@ -77,13 +77,24 @@ export const browserPageSource = String.raw`(() => {
       }
     }
   }
+  let outlineTimer, watchingClick=false;
   function changes(records) {
     for (const record of records) for (const removed of record.removedNodes) forget(removed);
+    // A synchronous status update can shorten the quiet wait, never certify the action.
+    if (watchingClick && records.some(({target}) =>
+      (target.nodeType===1 ? target : target.parentElement)?.closest('[role=status],[role=alert],[aria-live=polite],[aria-live=assertive]'))) {
+      watchingClick=false;
+      send({kind:'click-feedback'});
+    }
+    // One invalidation per burst, even on a page streaming text into a single node.
+    if (window===top && records.length && !outlineTimer) {
+      outlineTimer=setTimeout(()=>{ outlineTimer=undefined; send({kind:'outline-dirty'}); },350);
+    }
   }
   function observe(root) {
     if (observers.has(root)) return;
     const observer = new MutationObserver(changes);
-    observer.observe(root, {childList:true,subtree:true});
+    observer.observe(root, {childList:true,subtree:true,characterData:window===top});
     observers.set(root, observer);
   }
   function flush() {
@@ -730,6 +741,10 @@ export const browserPageSource = String.raw`(() => {
       return;
     }
     armFeedback(event,el);
+    if (event.isTrusted && source==='agent') {
+      watchingClick=true;
+      setTimeout(()=>{watchingClick=false;},0);
+    }
     const target=describe(el);
     // A preview drawn on the page is not the site's own: say so, and who drew it.
     let preview;
@@ -1386,6 +1401,58 @@ export const browserPageSource = String.raw`(() => {
       return describe(el);
     },
     atPoint(x,y) { const el=atPoint(x,y); return el ? describe(el) : null; },
+    // Only return UI signals. No credentials, page text or session data leave the document.
+    // This runs in the isolated main-frame world. Never return field contents or submit a form.
+    fillLogin({origin,account,password}) {
+      if (self!==top || location.origin!==origin) return 'site';
+      const usable=el=>visible(el) && !el.matches(':disabled,[readonly]') &&
+        !el.closest('[aria-hidden=true],[inert]') &&
+        el.checkVisibility({opacityProperty:true,visibilityProperty:true});
+      const passwords=[...document.querySelectorAll('input[type=password]')].filter(usable);
+      const field=passwords[0];
+      if (passwords.length!==1 || field.autocomplete.includes('new-password')) return 'form';
+      const form=field.form;
+      const matches=()=>location.origin===origin && field.type==='password' && usable(field) &&
+        field.form===form && (!form || new URL(form.action,location.href).origin===origin);
+      if (!matches()) return 'site';
+      const set=(el,value)=>{
+        el.value=value;
+        el.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
+        el.dispatchEvent(new Event('change',{bubbles:true}));
+        return el.isConnected && el.value===value;
+      };
+      if (account) {
+        const fields=[...document.querySelectorAll('input')].filter(el=>el.form===form &&
+          ['text','email','tel','number'].includes(el.type) && usable(el) &&
+          !el.autocomplete.includes('one-time-code') && (el.compareDocumentPosition(field)&Node.DOCUMENT_POSITION_FOLLOWING));
+        const named=fields.filter(el=>/username|account|login|email|phone|mobile|user.?id|账号|帐号|用户|手机|邮箱/i.test(
+          [el.autocomplete,el.name,el.id,el.type,el.placeholder,el.getAttribute('aria-label')].join(' ')));
+        const candidates=named.length ? named : fields;
+        if (candidates.length!==1) return 'account';
+        if (!set(candidates[0],account) || !matches()) return 'changed';
+      }
+      return set(field,password) && matches() ? 'filled' : 'changed';
+    },
+    loginIndicators(inputsOnly=false) {
+      const shown=el=>visible(el) && !el.closest('[aria-hidden=true],[inert]') &&
+        el.checkVisibility?.({opacityProperty:true,visibilityProperty:true})!==false;
+      const needsInput=[...document.querySelectorAll('input')].some(el=>
+        (el.type==='password' || el.autocomplete.includes('one-time-code') ||
+          /验证码|verification code|\botp\b/i.test([el.name,el.placeholder,el.getAttribute('aria-label')].join(' '))) && shown(el));
+      if (inputsOnly) return {needsInput};
+      // Only allowlisted control labels leave this check. Never return the account name.
+      let exit,menu;
+      for (const el of document.querySelectorAll('button,a[href],[role=button],[role=menuitem],[role=link]')) {
+        const label=(el.getAttribute('aria-label') || el.innerText || '').trim();
+        if (/^(?:退出登录|退出账号|安全退出|登出|注销登录|sign out|log out|logout|signout)$/i.test(label) && shown(el)) exit=label;
+        if (/^(?:账号菜单|账户菜单|用户菜单|个人菜单|account menu|user menu|profile menu)$/i.test(label) &&
+            el.matches('[aria-haspopup=menu],[aria-haspopup=true],[aria-expanded]') && shown(el)) menu=label;
+      }
+      const passwords=[...document.querySelectorAll('input[type=password]')].filter(el=>
+        shown(el) && !el.matches(':disabled,[readonly]') && !el.autocomplete.includes('new-password'));
+      const passwordEmpty=passwords.length===1 ? !passwords[0].value : undefined;
+      return {needsInput,exit,menu,passwordEmpty};
+    },
     // Counts only: what kinds of things the page holds, never what they say.
     facts() {
       const shown=el=>{const box=el.getBoundingClientRect();return box.width>1 && box.height>1;};
@@ -1686,7 +1753,13 @@ export const browserPageSource = String.raw`(() => {
       return new Promise(resolve=>{
         const started=performance.now();
         let last=started;
-        const observer=new MutationObserver(records=>{ if (records.some(record=>!overlays.has(record.target) && ![...record.addedNodes,...record.removedNodes].some(node=>overlays.has(node)))) last=performance.now(); });
+        const observer=new MutationObserver(records=>{
+          if (records.some(record=>!overlays.has(record.target) && ![...record.addedNodes,...record.removedNodes].some(node=>overlays.has(node)))) {
+            last=performance.now();
+            // A reactive update gets the full quiet window, even for a simple field edit.
+            idle=Math.max(idle,80);
+          }
+        });
         observer.observe(document,{subtree:true,childList:true,attributes:true,characterData:true});
         const tick=()=>{
           const now=performance.now();

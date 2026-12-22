@@ -44,9 +44,9 @@ export function pageHints(facts: PageFacts | undefined): PageHint[] {
   if (facts.password)
     hints.push({
       id: 'sign-in',
-      label: '带我登录',
-      detail: '一步步指给你看，由你输入',
-      prompt: '带着我完成右侧页面的登录：每一步指给我看要点哪里、填哪里，由我自己输入。',
+      label: '协助登录',
+      detail: '先检查登录状态，需要验证时交给你',
+      prompt: '请检查当前网页的登录状态，帮我登录这个网站。账号不明确时先问我，需要本人验证时再交给我，完成后核对结果。',
     });
   else if (facts.fields >= 3)
     hints.push({

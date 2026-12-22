@@ -413,6 +413,7 @@ export interface BrowserTab {
   hints?: PageHint[];
 }
 export interface BrowserState {
+  nativeView?: boolean;
   viewport?: BrowserViewport & { epoch: number };
   status: 'missing' | 'starting' | 'ready' | 'error' | 'stopped';
   engine: 'agent-browser';
@@ -621,7 +622,13 @@ export interface ApprovalRequest {
   title: string;
   detail: string;
   kind: 'command' | 'file' | 'other';
-  action?: 'browser-script' | 'browser-upload' | 'browser-help' | 'browser-guide';
+  action?: 'browser-script' | 'browser-upload' | 'browser-help' | 'browser-guide'
+    | 'mcp-write' | 'repository-bind' | 'repository-push';
+  pageOnly?: boolean;
+  /** Offered only on the current sign-in handoff. Never grants a tool approval. */
+  loginCheck?: 'manual' | 'watching';
+  /** One visible sign-in form, never the values in it. */
+  loginForm?: { origin: string; tabId: string; empty: boolean };
   /** The command or file the approval is about, shown once the request has been handled. */
   target?: string;
   /** The steps of a guide the user is being walked through on the page, and how far they are. */
@@ -769,6 +776,7 @@ export interface Settings {
   /** Personal conversations use an app-owned directory, without selecting a project. */
   workspaceMode?: 'project' | 'personal';
   browserPath?: string;
+  nativeBrowser?: boolean;
   knowledgeRoot?: string;
   agent: AgentId;
   modelSelection?: import('./usage').ModelSelection;
@@ -792,8 +800,10 @@ export interface Settings {
    * confirmation cards (registering a repository, pushing a branch) pass by themselves.
    */
   unattended?: boolean;
+  codexApprovalMode?: Exclude<import('./codex-approval').CodexApprovalMode, 'legacy'>;
 }
 export interface CodexConnectionState {
+  permissions?: import('./codex-approval').CodexPermissions;
   status: 'idle' | 'starting' | 'ready' | 'error';
   conversationId?: string;
   message?: string;
@@ -848,6 +858,7 @@ export type AppEvent =
   | { type: 'browser:state'; state: BrowserState }
   | { type: 'web:state'; state: WebExecutorState }
   | { type: 'browser:frame'; frame: BrowserFrame }
+  | { type: 'browser:pointer'; tabId: string; x: number; y: number; inside: boolean }
   | { type: 'browser:step'; step: RecordedStep }
   | { type: 'browser:selected'; element: ElementRef; reason?: 'pick' | 'edit' }
   | { type: 'recording:saved'; recording: Recording }

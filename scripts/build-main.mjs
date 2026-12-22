@@ -25,6 +25,8 @@ const options = {
   format: 'cjs',
   target: 'node22',
   minify: true,
+  // The distributed app offers Codex only. Source-level tests still exercise all CLI adapters.
+  define: { 'process.env.ATHENA_CODEX_ONLY': '"1"' },
   external: ['electron'],
 };
 const preloads = ['src/main/preload.ts', 'src/main/native-terminal-preload.ts'];

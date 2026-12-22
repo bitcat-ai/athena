@@ -232,6 +232,13 @@ test(
       assert.equal(deniedResult.isError, true);
       assert.match(deniedResult.text, /未允许/);
       assert.equal(approvals.at(-1)?.action, 'browser-script');
+      assert.equal(approvals.at(-1)?.pageOnly, undefined);
+      const deniedPage = JSON.parse(denied.context.match(/<web_browser_context>\n([^\n]+)/)![1]).currentPage;
+      const pageResult = await native.callTool('web_evaluate_in_page', {
+        page: deniedPage.pageId, code: 'return document.title',
+      });
+      assert.match(pageResult.text, /未允许/);
+      assert.equal(approvals.at(-1)?.pageOnly, true);
       assert.equal(saved.length, 2);
       await native.finishTask('denied');
       assert((await native.server.records()).some((item) => item.sessionId === task.sessionId));

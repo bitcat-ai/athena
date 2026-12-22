@@ -62,6 +62,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   record({ event: 'protocol', mode, message: request });
   const params = request.params || {};
   if (request.method === 'initialize') return send({ id: request.id, result: { userAgent: 'attention-fake-codex' } });
+  if (request.method === 'skills/list') return send({ id: request.id, result: { data: [{ cwd: params.cwds[0], skills: [] }] } });
+  if (request.method === 'model/list') return send({ id: request.id, result: { data: [] } });
+  if (request.method === 'modelProvider/capabilities/read') return send({ id: request.id, result: {} });
   if (request.method === 'thread/start' || request.method === 'thread/resume')
     return send({ id: request.id, result: { thread: { id: threadId } } });
   if (request.method === 'turn/start') {
@@ -169,7 +172,7 @@ const checks: string[] = [];
 let passed = false;
 try {
   application = await electron.launch({
-    args: ['.'],
+    args: [process.env.ATHENA_TEST_ENTRY || 'tests/electron-background.cjs', '--use-mock-keychain', '--mute-audio'],
     cwd: root,
     env: Object.fromEntries(
       Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
@@ -397,7 +400,8 @@ try {
   );
 
   assert.deepEqual(errors, []);
-  assert.equal(application.windows().length, 1);
+  // Playwright includes the embedded page WebContentsViews in windows().
+  assert.equal(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
   passed = true;
   console.log(
     JSON.stringify({ passed: true, checks, screenshot: 'test-results/attention.png' }, null, 2),

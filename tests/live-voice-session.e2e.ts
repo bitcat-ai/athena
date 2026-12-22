@@ -70,7 +70,7 @@ try {
       },
       {
         async invoke(action: string, payload: any) {
-          fixture.calls.push({ action, payload });
+          fixture.calls.push({ action, payload, at: performance.now() });
           if (action === 'voice:connect') {
             const peer = (fixture.peer = new RTCPeerConnection());
             peer.ondatachannel = ({ channel }) => {
@@ -155,6 +155,7 @@ try {
     });
   await page.evaluate(() => (window as any).testCall.client.start('conversation'));
   await wait('testCall.state.status==="connected" && testCall.didOverlap');
+  await wait('testCall.state.canSharePage && !testCall.state.sharingPage');
   await page.evaluate(() => (window as any).testCall.client.mute());
   await wait(
     'testCall.events.some(e=>e.type==="session.input_audio.mute") && testCall.state.muted && !testCall.tracks[0].enabled && testCall.input===0 && testCall.output>0',
@@ -165,6 +166,7 @@ try {
   );
   await page.evaluate(() => {
     const f = (window as any).testCall;
+    f.spokenAt = performance.now();
     f.signal({
       event_id: 'one',
       type: 'session.input_transcript.delta',
@@ -199,16 +201,31 @@ try {
     }),
     [1, 0, 1],
   );
+  const handoffMs = await page.evaluate(() => {
+    const f = (window as any).testCall;
+    return f.calls.find((c: any) => c.action === 'voice:delegate').at - f.spokenAt;
+  });
+  assert(handoffMs < 800, `caught-up transcript waited ${handoffMs} ms`);
   await page.evaluate(() => {
     const f = (window as any).testCall;
     f.holdTask = true;
     f.signal({
       type: 'session.delegation.created',
       delegation: { id: 'interrupted', target: 'client' },
-      offset_ms: 900,
+      offset_ms: 1700,
     });
+    setTimeout(() => f.signal({
+      type: 'session.input_transcript.delta',
+      delta: '不要修改',
+      start_ms: 900,
+      end_ms: 1700,
+    }), 350);
   });
   await wait('typeof testCall.releaseTask==="function"');
+  assert.equal(await page.evaluate(() => {
+    const f = (window as any).testCall;
+    return f.calls.find((c: any) => c.payload.delegationId === 'interrupted').payload.transcripts.at(-1).text;
+  }), '不要修改');
   await page.evaluate(() => (window as any).testCall.client.stop());
   await page.evaluate(() => (window as any).testCall.releaseTask());
   await wait(

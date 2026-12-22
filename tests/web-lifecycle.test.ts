@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { access, rm } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
+import { AgentBrowserWorker } from '../src/main/agent-browser-server';
 import { liveWeb, refOf, until, webFixture } from './web-fixture';
 
 const options = { skip: !liveWeb, timeout: 60000 };
@@ -278,6 +279,42 @@ test(
   },
 );
 
+test('a task joining prewarm waits for the Chrome attachment before its first action', options, async (t) => {
+  const f = await webFixture('/plain');
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await f.runtime.stop();
+    const original = AgentBrowserWorker.prototype.command;
+    let attaching = false;
+    t.mock.method(AgentBrowserWorker.prototype, 'command', async function (
+      this: AgentBrowserWorker, command: Record<string, unknown>, timeout?: number,
+    ) {
+      if (command.action === 'launch') {
+        attaching = true;
+        await gate;
+      }
+      return original.call(this, command, timeout);
+    });
+    await f.runtime.start();
+    await until(() => attaching, 'the daemon to start attaching');
+    let ready = false;
+    const acquired = f.runtime.server.acquireWorker().then((worker) => {
+      ready = true;
+      return worker;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(ready, false, 'a running process alone is not a usable browser');
+    release();
+    const { page, worker } = await f.begin('after-prewarm');
+    assert.equal(worker, await acquired);
+    refOf((await f.call('web_snapshot', { page })).text, 'Title');
+  } finally {
+    release();
+    await f.cleanup();
+  }
+});
+
 test(
   'shutdown during startup leaves no daemon behind, and a browser restart rebinds',
   options,
@@ -418,7 +455,7 @@ test(
       });
       assert.match(help.text, /交回控制权/);
       assert.equal(f.approvals.at(-1)!.action, 'browser-help');
-      assert.match(f.approvals.at(-1)!.detail, /Sign in for me/);
+      assert.match(f.approvals.at(-1)!.detail, /自动核对登录结果/);
       assert.match((await f.call('web_await_human_help', {})).text, /"status":"resolved"/);
       const early = await f.runtime.callTool('web_act', {
         page: task.page,
@@ -434,3 +471,291 @@ test(
     }
   },
 );
+
+test('sensitive account filling does not echo an input or a page copy of it', options, async () => {
+  const f = await webFixture('/plain');
+  try {
+    await f.state(
+      "document.querySelector('input').oninput = e => document.querySelector('p').textContent = e.target.value;true",
+    );
+    const { page } = await f.begin('account');
+    const ref = refOf((await f.call('web_snapshot', { page })).text, 'Title');
+    const filled = await f.call('web_act', {
+      page,
+      kind: 'fill',
+      ref,
+      value: 'private-fixture',
+      sensitive: true,
+    });
+    assert.match(filled.text, /回读一致/);
+    assert.doesNotMatch(filled.text, /private-fixture|observationId/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('an existing sign-out button cannot trigger automatic handback', options, async () => {
+  const f = await webFixture('/plain');
+  try {
+    await f.state("document.body.insertAdjacentHTML('afterbegin','<button>退出登录</button>'); true");
+    const { page } = await f.begin('existing-session');
+    await f.call('web_request_human_help', { page, reason: '请验证', kind: 'login' });
+    assert.equal(f.approvals.at(-1)?.loginCheck, 'manual');
+    assert.doesNotMatch(f.approvals.at(-1)!.detail, /会自动核对/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test(
+  'a verification watcher cannot follow a tab switch or resolve a different task',
+  options,
+  async () => {
+    let release!: (value: boolean) => void;
+    const pause = new Promise<boolean>((resolve) => {
+      release = resolve;
+    });
+    const f = await webFixture('/plain', undefined, () => pause);
+    try {
+      const { page } = await f.begin('original');
+      const help = f.runtime.callTool('web_request_human_help', {
+        page,
+        kind: 'captcha',
+        reason: '本人验证',
+      });
+      await until(() => f.approvals.length);
+      assert.equal(await f.runtime.watchLogin('different'), false);
+      const watching = f.runtime.watchLogin('original');
+      await f.browser.newTab(f.origin + '/other');
+      assert.equal(await watching, false);
+      assert(f.runtime.isHandingOver());
+      release(false);
+      assert((await help).isError);
+      assert.equal(await f.runtime.watchLogin('original'), false);
+    } finally {
+      release(false);
+      await f.cleanup();
+    }
+  },
+);
+
+test('sign-in handoff only offers a fresh same-site check after human input', options, async () => {
+  let release!: (value: boolean) => void;
+  const pause = new Promise<boolean>((resolve) => {
+    release = resolve;
+  });
+  const f = await webFixture('/plain', undefined, () => pause);
+  try {
+    await f.state(
+      `document.body.innerHTML='<button id="continue">继续登录</button><input type="password">'; true`,
+    );
+    f.browser.allowAgentControl();
+    const { context } = await f.runtime.beginTask('sign-in', false, false, false, '帮我登录');
+    assert.match(context, /已有登录状态/);
+    const page = JSON.parse(context.match(/<web_browser_context>\n([^\n]+)/)![1]).currentPage
+      .pageId;
+    const help = f.call('web_request_human_help', {
+      page,
+      reason: '请完成本人验证',
+      kind: 'login',
+    });
+    await until(() => f.approvals.length);
+    assert.equal(f.approvals[0].loginCheck, 'watching');
+    const watching = f.runtime.watchLogin('sign-in');
+    let ready = false;
+    void watching.then((value) => {
+      ready = value;
+    });
+    await f.state(`document.body.insertAdjacentHTML('beforeend','<button>退出登录</button>');true`);
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.equal(ready, false, 'page text alone cannot hand control back');
+    await f.browser.dispatchInput({ type: 'key', action: 'down', key: 'Tab', code: 'Tab' });
+    await f.browser.dispatchInput({ type: 'key', action: 'up', key: 'Tab', code: 'Tab' });
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(ready, false, 'a credential field remains visible');
+    await f.state("document.querySelector('input').remove(); true");
+    await until(() => ready, 'a fresh account control');
+    release(true);
+    assert.match((await help).text, /重新.*核对/);
+    assert((await f.runtime.callTool('web_act', { page, kind: 'press', key: 'Enter' })).isError);
+    const receipt = await f.call('web_read', { page, format: 'text' });
+    await f.call('web_checkpoint', {
+      observationId: receipt.text.match(/Athena observationId: ([a-f0-9-]+)/)![1],
+      summary: '页面已显示退出入口',
+      evidence: '退出登录',
+      outcome: 'verified',
+    });
+    assert.equal(f.runtime.unresolvedResult('sign-in'), undefined);
+  } finally {
+    release(false);
+    await f.cleanup();
+  }
+});
+
+test(
+  'local login fills a single visible form together, without a handoff or value echoes',
+  options,
+  async () => {
+    const f = await webFixture('/plain');
+    try {
+      await f.state(`document.body.innerHTML='<form method="post"><input type="tel" autocomplete="username"><input type="password"><input type="password" hidden><button>登录</button></form><p></p>';
+      window.fields = [];
+      document.querySelector('form').oninput = e => {
+        window.fields.push(e.target.type);
+        document.querySelector('p').textContent = e.target.value;
+      };
+      document.querySelector('form').onsubmit = e => { e.preventDefault(); window.submitted = true; }; true`);
+      f.browser.allowAgentControl();
+      const login = {
+        origin: f.origin,
+        tabId: f.browser.getState().activeTabId,
+        account: 'fixture-user',
+        password: 'fixture-pass!123',
+      };
+      const { context } = await f.runtime.beginTask(
+        'fill-login',
+        false,
+        false,
+        false,
+        '请登录',
+        login,
+      );
+      const page = JSON.parse(context.match(/<web_browser_context>\n([^\n]+)/)![1]).currentPage
+        .pageId;
+      assert.match(context, /web_fill_login/);
+      assert.doesNotMatch(context, /fixture-user|fixture-pass/);
+      const filled = await f.call('web_fill_login', { page });
+      assert.match(filled.text, /已填写/);
+      assert.equal(f.approvals.length, 0);
+      assert.equal(
+        await f.state(`document.querySelector('input[type=tel]').value==='fixture-user' &&
+      document.querySelector('input[type=password]').value==='fixture-pass!123' && !window.submitted`),
+        true,
+      );
+      assert.doesNotMatch(JSON.stringify(filled), /fixture-user|fixture-pass/);
+      assert.doesNotMatch(
+        (await f.call('web_snapshot', { page })).text,
+        /fixture-user|fixture-pass/,
+      );
+      assert((await f.runtime.callTool('web_fill_login', { page })).isError);
+      assert.deepEqual(await f.state('window.fields'), ['tel', 'password']);
+      await f.runtime.finishTask('fill-login');
+      const next = await f.begin('unrelated');
+      assert((await f.runtime.callTool('web_fill_login', { page: next.page })).isError);
+      assert.deepEqual(await f.state('window.fields'), ['tel', 'password']);
+    } finally {
+      await f.cleanup();
+    }
+  },
+);
+
+test(
+  'local login rejects wrong origin, tab, change-password form and untrusted arguments',
+  options,
+  async () => {
+    const f = await webFixture('/plain');
+    try {
+      await f.state(`document.body.innerHTML='<form method="post"><input type="tel"><input type="password"><button>登录</button></form>';
+      window.edits=0;document.oninput=()=>window.edits++; true`);
+      for (const [id, origin, tabId] of [
+        ['other-origin', f.foreign, undefined],
+        ['other-tab', f.origin, 'not-the-visible-tab'],
+        ['current', f.origin, f.browser.getState().activeTabId],
+      ] as const) {
+        f.browser.allowAgentControl();
+        const { context } = await f.runtime.beginTask(id, false, false, false, '登录', {
+          origin,
+          tabId,
+          account: 'fixture-user',
+          password: 'fixture-pass',
+        });
+        const page = JSON.parse(context.match(/<web_browser_context>\n([^\n]+)/)![1]).currentPage
+          .pageId;
+        if (id === 'current') {
+          assert(
+            (await f.runtime.callTool('web_fill_login', { page, password: 'ignored' })).isError,
+          );
+          await f.state(`document.querySelector('form').action='${f.foreign}/other'; true`);
+          assert((await f.runtime.callTool('web_fill_login', { page })).isError);
+          await f.state(
+            `document.querySelector('form').action='/'; document.querySelector('[type=password]').autocomplete='new-password'; true`,
+          );
+        }
+        assert((await f.runtime.callTool('web_fill_login', { page })).isError);
+        assert.equal(await f.state('window.edits'), 0);
+        await f.runtime.finishTask(id);
+      }
+    } finally {
+      await f.cleanup();
+    }
+  },
+);
+
+test('login can resume at a new account menu, with fresh evidence before the next action', options, async () => {
+  let release!: (value: boolean) => void;
+  const pause = new Promise<boolean>((resolve) => { release = resolve; });
+  const f = await webFixture('/plain', undefined, () => pause);
+  try {
+    await f.state("document.body.innerHTML='<input type=password><button>登录</button>'; true");
+    const { page } = await f.begin('menu');
+    const handoff = f.call('web_request_human_help', { page, kind: 'login', reason: '请在网站中验证' });
+    await until(() => f.approvals.length);
+    const watching = f.runtime.watchLogin('menu');
+    let ready = false;
+    void watching.then((value) => { ready = value; });
+    await f.browser.dispatchInput({ type: 'key', action: 'down', key: 'Tab', code: 'Tab' });
+    await f.browser.dispatchInput({ type: 'key', action: 'up', key: 'Tab', code: 'Tab' });
+    await f.state(`document.body.innerHTML='<button aria-haspopup="menu" aria-label="账号菜单">private-name</button>'; true`);
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    assert.equal(ready, false, 'a menu on the original login route does not release the page');
+    await f.state("history.pushState({}, '', '/#/workspace'); true");
+    await until(() => ready, 'post-login workspace');
+    release(true);
+    const result = await handoff;
+    assert.match(result.text, /账号菜单/);
+    assert.doesNotMatch(result.text, /private-name/);
+    assert(f.runtime.unresolvedResult('menu'));
+    await f.call('web_checkpoint', {
+      observationId: result.text.match(/Athena observationId: ([a-f0-9-]+)/)![1],
+      evidence: '账号菜单',
+      summary: '工作台已显示账号菜单',
+      outcome: 'verified',
+    });
+    assert.equal(f.runtime.unresolvedResult('menu'), undefined);
+  } finally {
+    release(false);
+    await f.cleanup();
+  }
+});
+
+test('a user can supply missing login fields during a handoff without a tool queue deadlock', options, async () => {
+  let release!: (answer: boolean) => void;
+  const pause = new Promise<boolean>(resolve => { release = resolve; });
+  const f = await webFixture('/plain', undefined, () => pause);
+  try {
+    await f.state(`document.body.innerHTML='<form><input type=tel><input type=password><button>登录</button></form><p>请填写信息</p>'; true`);
+    const { page } = await f.begin('additional-login');
+    await f.browser.dispatchInput({ type: 'mouse', action: 'down', x: 30, y: 15, buttons: 1 });
+    await f.browser.dispatchInput({ type: 'mouse', action: 'up', x: 30, y: 15, buttons: 0 });
+    const help = f.call('web_request_human_help', { page, kind: 'login', reason: '需要填写' });
+    await until(() => f.approvals.length);
+    assert.equal(f.approvals[0].loginForm?.empty, true);
+    assert.equal(f.approvals[0].loginForm?.origin, f.origin);
+    const fields = { account: 'local-user', password: 'local-password' };
+    await assert.rejects(f.runtime.replyToLogin('other-task', fields, () => {}));
+    await assert.rejects(f.runtime.replyToLogin('additional-login', fields, () => { throw new Error('expired'); }));
+    assert.equal(await f.state("document.querySelector('[type=password]').value.length"), 0);
+    await f.runtime.replyToLogin('additional-login', fields, () => {});
+    assert(await f.state("document.querySelector('[type=tel]').value==='local-user' && document.querySelector('[type=password]').value==='local-password'"));
+    await assert.rejects(f.runtime.replyToLogin('additional-login', fields, () => {}));
+    release(true);
+    const result = await help;
+    assert.match(result.text, /已填写/);
+    assert.doesNotMatch(JSON.stringify(result), /local-user|local-password/);
+    assert(f.runtime.unresolvedResult('additional-login'));
+    await assert.rejects(f.runtime.replyToLogin('additional-login', fields, () => {}));
+  } finally {
+    release(false);
+    await f.cleanup();
+  }
+});

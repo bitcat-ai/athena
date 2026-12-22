@@ -43,6 +43,42 @@ async function fixture() {
 }
 
 test(
+  'real Chrome: dynamic text is pre-read before a slow turn, without reusing another document',
+  { skip: !binary, timeout: 20_000 },
+  async () => {
+    const f = await fixture();
+    try {
+      f.runtime.setAttended(true);
+      const id = f.runtime.getState().activeTabId!;
+      const tab = (f.runtime as any).tabs.get(id);
+      for (let i = 0; i < 60 && !tab.outline; i++) await pause(50);
+      assert.match(tab.outline.text, /Old title/);
+      await tab.page.call('Runtime.evaluate', {
+        expression: `document.querySelector('h1').firstChild.data='Live title'`,
+      });
+      await pause(850);
+      // Hold only the next fresh CDP read. No browser input or action uses the cached text.
+      const call = tab.page.call.bind(tab.page);
+      tab.page.call = async (method: string, ...args: unknown[]) => {
+        if (method === 'Page.getFrameTree') await pause(350);
+        return call(method, ...args);
+      };
+      const started = performance.now();
+      const outline = await f.runtime.nativeOutline(id);
+      const elapsed = performance.now() - started;
+      assert.match(outline!, /Live title/);
+      assert.match(outline!, /摘要/);
+      assert(elapsed < 150, `delayed browser blocked the turn for ${Math.round(elapsed)}ms`);
+      const pending = f.runtime.nativeOutline(id);
+      tab.activation++;
+      assert.equal(await pending, undefined);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+test(
   'real Chrome: a page is read when it loads, and an element is edited by selector in one call',
   { skip: !binary, timeout: 40_000 },
   async () => {

@@ -280,8 +280,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 60px;
-  padding: 0 16px 0 18px;
+  min-height: 73px;
+  padding: 0 22px;
   background: var(--paper);
   border-top: 1px solid var(--line);
 }
@@ -313,7 +313,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
-  color: var(--faint);
+  color: var(--muted);
 }
 .live-bar-actions {
   gap: 6px;
@@ -321,6 +321,30 @@
 }
 .live-bar-actions time {
   margin-inline-end: 6px;
+}
+.live-page-confirm {
+  width: min(322px, calc(100vw - 24px));
+  padding: 0;
+  border: 0;
+  border-radius: 22px;
+  background: var(--overlay);
+  box-shadow: var(--overlay-shadow);
+}
+.live-page-confirm [data-slot='popover-dialog'] {
+  padding: 16px;
+  font-size: 14px;
+}
+.live-page-confirm p {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.live-page-confirm [data-slot='popover-dialog'] > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 14px;
 }
 .live-bar > .live-call-error {
   position: absolute;
@@ -428,4 +452,221 @@
   .live-voice-surface[data-status='connecting'] .live-orb > i:first-of-type {
     animation: none;
   }
+}
+
+/* Keep the captured page stationary while a reply streams or a draft wraps. */
+.live-text-bar {
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+}
+.live-text-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(0, 720px) minmax(160px, 1fr);
+  align-items: center;
+  gap: 16px;
+  height: 72px;
+  padding-inline: 22px;
+}
+.live-text-portrait,
+.live-bar-row .live-orb {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.live-text-row .live-bar-name strong,
+.live-bar-row .live-bar-name strong {
+  font-size: 14px;
+  letter-spacing: -0.02em;
+}
+.live-text-row .live-status,
+.live-bar-row .live-status {
+  font-size: 12px;
+  margin-top: 1px;
+}
+.live-text-actions {
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  gap: 4px;
+}
+.live-text-actions .button {
+  gap: 6px;
+  padding-inline: 11px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.live-text-actions .button[aria-expanded=true] {
+  color: var(--ink);
+}
+.live-text-field {
+  height: 48px;
+  min-width: 0;
+  position: relative;
+}
+.live-text-stack {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+}
+.live-text-compose {
+  display: flex;
+  align-items: flex-end;
+  padding: 6px 6px 6px 18px;
+  gap: 10px;
+  background: var(--surface-secondary);
+  border-radius: var(--radius-composer);
+}
+.live-text-compose:focus-within {
+  background: var(--surface);
+  box-shadow: var(--field-shadow);
+  outline: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
+}
+.live-text-compose textarea {
+  field-sizing: content;
+  min-width: 0;
+  flex: 1;
+  min-height: 36px;
+  max-height: 124px;
+  padding-block: 7px;
+  border: 0;
+  resize: none;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font: 14px/22px var(--font-sans);
+  caret-color: var(--ink);
+  overscroll-behavior: contain;
+}
+.live-text-compose textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.live-text-compose .button:not(.live-login-trigger) {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+.live-text-compose .button:disabled {
+  background: var(--surface-tertiary);
+  color: var(--muted);
+  opacity: 1;
+}
+.live-text-response {
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--overlay-shadow);
+  background: var(--overlay);
+  padding: 12px 8px 16px;
+}
+.live-text-response header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 12px 4px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.live-text-response header strong {
+  font-weight: 600;
+}
+.live-text-log {
+  padding: 2px 12px;
+  max-height: min(30vh, 260px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  user-select: text;
+  cursor: auto;
+  scrollbar-width: thin;
+}
+.live-text-response[data-history=true] .live-text-log {
+  max-height: min(46vh, 460px);
+}
+.live-text-response[data-history=false] {
+  display: flex;
+  align-items: flex-start;
+  padding: 12px 12px 12px 8px;
+}
+.live-text-response[data-history=false] header {
+  order: 1;
+  padding: 0;
+}
+.live-text-response[data-history=false] .live-text-log {
+  flex: 1;
+  min-width: 0;
+  padding-block: 4px;
+}
+.live-text-log .markdown {
+  font-size: 14px;
+  line-height: 1.7;
+}
+.live-text-log .markdown > :first-child { margin-top: 0; }
+.live-text-log .markdown > :last-child { margin-bottom: 0; }
+.live-text-log .markdown[data-error=true] { color: var(--danger); }
+.live-text-log > * + * { margin-top: 16px; }
+.live-text-question {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  width: fit-content;
+  margin-left: auto;
+  max-width: 85%;
+  padding: 8px 14px;
+  background: var(--surface-secondary);
+  border-radius: 16px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.live-text-log:focus-visible,
+.live-text-row .button[data-focus-visible=true] {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-text-response { animation: live-answer-in 180ms cubic-bezier(.22,1,.36,1); }
+  @keyframes live-answer-in {
+    from { transform: translateY(6px); opacity: 0; }
+  }
+}
+@container browser (max-width: 900px) {
+  .live-text-row {
+    grid-template-columns: 150px minmax(0, 1fr) auto;
+    gap: 10px;
+    padding-inline: 12px;
+  }
+  .live-text-actions .button span { display: none; }
+}
+@container browser (max-width: 640px) {
+  .live-text-row { grid-template-columns: 36px minmax(0, 1fr) auto; }
+  .live-text-row .live-bar-name { position: absolute; clip-path: inset(50%); width: 1px; }
+}
+
+.live-login-form .live-login-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  margin: 8px 12px;
+}
+.live-login-fields .input {
+  width: 100%;
+  height: 36px;
+  min-width: 0;
+  background: var(--surface-secondary);
+  box-shadow: none;
+}
+.live-login-form p {
+  margin: 10px 12px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.live-login-form header strong {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.live-text-compose .live-login-trigger {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+@container browser (max-width: 720px) {
+  .live-login-form .live-login-fields { grid-template-columns: 1fr; }
 }

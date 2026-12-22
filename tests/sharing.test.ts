@@ -204,7 +204,7 @@ test('guest commands are page-scoped, lease-checked and attributed by server ide
   assert.equal(f.calls.length, 1);
 });
 
-test('each slow guest holds at most one frame in flight and only the newest pending frame', async (t) => {
+test('a guest that has not acknowledged any frame only receives the first and the latest', async (t) => {
   const f = await fixture(t);
   const c = await f.connect();
   const w = await c.until((m) => m.type === 'welcome');
@@ -240,6 +240,32 @@ test('each slow guest holds at most one frame in flight and only the newest pend
     /过期/,
   );
   assert.equal(f.calls.length, 0);
+});
+
+test('pipeline frames after the first decode, skipping superseded frames without accepting old acknowledgements', async (t) => {
+  const f = await fixture(t);
+  const c = await f.connect();
+  const w = await c.until((m) => m.type === 'welcome');
+  await f.runtime.approve(w.participantId, 'editor');
+  await f.runtime.changeControl(w.participantId);
+  const ack = (sequence: number) => c.ws.send(JSON.stringify({ type: 'ack', sequence, epoch: 1 }));
+  const input = (sequence: number) =>
+    c.command('browser:input', { type: 'text', text: 'test' }, { frame: { sequence, epoch: 1 } });
+  f.runtime.onFrame(f.frame(1));
+  await c.until((m) => m.type === 'frame');
+  ack(1);
+  assert.equal((await input(1)).error, undefined);
+  for (let i = 2; i <= 10; i++) f.runtime.onFrame(f.frame(i));
+  await c.until((m) => m.type === 'frame' && m.frame.sequence === 4);
+  assert.match((await input(4)).error, /过期/);
+  ack(9); // Never sent.
+  assert.match((await input(9)).error, /过期/);
+  ack(4); // The decoder skipped 2 and 3.
+  await c.until((m) => m.type === 'frame' && m.frame.sequence === 10);
+  ack(2);
+  assert.match((await input(2)).error, /过期/);
+  assert.equal((await input(4)).error, undefined);
+  assert.deepEqual(c.messages.filter((m) => m.type === 'frame').map((m) => m.frame.sequence), [1, 2, 3, 4, 10]);
 });
 
 test('expiry, revocation and removals invalidate their actual capabilities', async (t) => {

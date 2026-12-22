@@ -5,7 +5,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { BrowserRuntime } from '../src/main/browser';
 import { WebRuntime } from '../src/main/web-runtime';
-import type { ApprovalRequest, ToolResult } from '../src/shared/types';
+import type { ApprovalRequest, BrowserFrame, ToolResult } from '../src/shared/types';
 
 /** Real pinned agent-browser daemon and an Athena-owned Chrome profile; no model requests. */
 export const liveWeb = process.env.ATHENA_TEST_AGENT_BROWSER === '1';
@@ -106,7 +106,11 @@ export async function until(read: () => unknown, label = 'condition', timeout = 
   }
 }
 
-export async function webFixture(start = '/lab', onFrame = () => {}): Promise<WebFixture> {
+export async function webFixture(
+  start = '/lab',
+  onFrame: (frame: BrowserFrame) => void = () => {},
+  approve: () => Promise<boolean> = async () => true,
+): Promise<WebFixture> {
   const directory = await mkdtemp(path.join(tmpdir(), 'athena-web-'));
   const site = createServer((req, res) => {
     const url = new URL(req.url!, 'http://fixture');
@@ -160,7 +164,7 @@ export async function webFixture(start = '/lab', onFrame = () => {}): Promise<We
     onDisconnect() {},
     approve: async (request) => {
       approvals.push(request);
-      return true;
+      return approve();
     },
   });
   const cleanup = async () => {

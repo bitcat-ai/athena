@@ -529,6 +529,10 @@ button.act:hover {
   line-height: 1.6;
   container-type: inline-size;
 }
+.req.login-handoff {
+  background: var(--surface-secondary);
+  box-shadow: none;
+}
 .req.outcome {
   margin: 14px 0 4px;
   gap: 8px;

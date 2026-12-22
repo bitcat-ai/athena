@@ -30,7 +30,7 @@ export interface RepositoryMapping {
 }
 export interface RepositoryServiceOptions {
   /** Shows the user what is about to be remembered or pushed; nothing happens without a yes. */
-  approve(request: { title: string; detail: string; target?: string }): Promise<boolean>;
+  approve(request: { action: 'repository-bind' | 'repository-push'; title: string; detail: string; target?: string }): Promise<boolean>;
   /** Accepts local paths as repository addresses. Only tests need this. */
   allowLocal?: boolean;
   onChange?(): void;
@@ -57,7 +57,7 @@ export const repositoryServiceTools: BrowserTool[] = [
   {
     name: 'workbench_repository_resolve',
     description:
-      '按网站和业务模块定位页面对应的真实 Git 仓库，返回基线提交和供前后端独立沙箱克隆的 Git bundle 地址。已登记的映射直接返回。未登记时先在知识库里查到这个系统的代码仓库和前后端目录（workbench_feishu_search/read，或记忆里的知识），再带上 frontend、backend 和 source（依据的文档链接，或“用户告知”）调用；用户在卡片上确认后登记并记住。知识库里找不到时询问用户，不要猜测仓库地址。',
+      '按网站和业务模块定位页面对应的真实 Git 仓库，返回基线提交和供前后端独立沙箱克隆的 Git bundle 地址。已登记的映射直接返回。未登记时先在知识库里查到这个系统的代码仓库和前后端目录（workbench_feishu_search/read，或记忆里的知识），再带上 frontend、backend 和 source（依据的文档链接，或“用户告知”）调用；宿主按当前权限模式处理登记。知识库里找不到时询问用户，不要猜测仓库地址。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -75,7 +75,7 @@ export const repositoryServiceTools: BrowserTool[] = [
   {
     name: 'workbench_repository_publish',
     description:
-      '校验前后端沙箱上传的 Git commit bundle，合并到新的测试分支并推送真实远端。每次推送都由用户在卡片上确认；不合并主干，不发布生产。仅在用户要求提交且检查通过后调用。',
+      '校验前后端沙箱上传的 Git commit bundle，合并到新的测试分支并推送真实远端。宿主按当前权限模式处理推送。不合并主干，不发布生产。仅在用户要求提交且检查通过后调用。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
 ];
@@ -299,7 +299,9 @@ export class RepositoryService {
               ]
             : [];
         });
+        context.signal.throwIfAborted();
         const approved = await this.options.approve({
+          action: 'repository-bind',
           title: '登记页面与代码仓库的对应关系',
           detail: [
             `网站：${origin}${module ? '（' + module + '）' : ''}`,
@@ -550,7 +552,7 @@ export class RepositoryService {
         email: author[3].slice('user.email='.length),
       },
       instructions:
-        '每个组件使用它自己的 target 沙箱：用 Node fetch 把 bundleUrl 下载为 /workspace/base.bundle，再 git clone /workspace/base.bundle /workspace/repo，核对 git rev-parse HEAD 等于 baseCommit。只修改该组件 root 目录里的文件。安装、测试、构建命令以仓库自带的 README、package.json、pom.xml 等为准，并核对最终退出码；服务监听 0.0.0.0:$PORT，前端访问后端用 http://host.docker.internal:<后端服务端口>。用户要求提交时：按 author 设置 git config user.name / user.email 后提交，git bundle create /workspace/<target>.bundle <baseCommit>..HEAD，再用 Node fetch 把 bundle 以 POST 二进制上传到 uploadUrl；上传完成后调用 workbench_repository_publish，由宿主校验、合并，并在用户确认后推送测试分支 targetBranch。仓库凭据只留在宿主，不进入沙箱。',
+        '每个组件使用它自己的 target 沙箱：用 Node fetch 把 bundleUrl 下载为 /workspace/base.bundle，再 git clone /workspace/base.bundle /workspace/repo，核对 git rev-parse HEAD 等于 baseCommit。只修改该组件 root 目录里的文件。安装、测试、构建命令以仓库自带的 README、package.json、pom.xml 等为准，并核对最终退出码；服务监听 0.0.0.0:$PORT，前端访问后端用 http://host.docker.internal:<后端服务端口>。用户要求提交时：按 author 设置 git config user.name / user.email 后提交，git bundle create /workspace/<target>.bundle <baseCommit>..HEAD，再用 Node fetch 把 bundle 以 POST 二进制上传到 uploadUrl；上传完成后调用 workbench_repository_publish，由宿主校验、合并，按当前权限模式推送测试分支 targetBranch。仓库凭据只留在宿主，不进入沙箱。',
     };
   }
 
@@ -624,7 +626,9 @@ export class RepositoryService {
         },
       });
     }
+    signal.throwIfAborted();
     const approved = await this.options.approve({
+      action: 'repository-push',
       title: '推送测试分支',
       detail: [
         ...prepared.flatMap(({ source, publication }) => [

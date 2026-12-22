@@ -35,7 +35,7 @@ async function fixture() {
   await git(baseline, 'add', '.');
   await git(baseline, 'commit', '-m', 'baseline');
   await exec('git', ['clone', '--bare', baseline, remote]);
-  const approvals: Array<{ title: string; detail: string }> = [];
+  const approvals: Array<{ action: string; title: string; detail: string }> = [];
   let answer = true;
   const service = new RepositoryService(path.join(dir, 'service'), {
     allowLocal: true,
@@ -105,6 +105,7 @@ test('a website without a mapping sends the agent to the knowledge base, and a d
     );
     assert.equal(declined.registered, false);
     assert.equal(t.approvals.length, 1);
+    assert.equal(t.approvals[0].action, 'repository-bind');
     assert.match(t.approvals[0].detail, /http:\/\/127\.0\.0\.1:12345（customers）/);
     assert.match(t.approvals[0].detail, /docs\.example\.test/);
     assert.deepEqual(await t.service.list(), []);
@@ -280,6 +281,7 @@ for (const scenario of ['publishes', 'declined', 'escapes'] as const)
       const result = await t.call('workbench_repository_publish');
       assert.equal(result.isError, undefined, result.text);
       assert.equal(t.approvals.length, 2);
+      assert.equal(t.approvals[1].action, 'repository-push');
       assert.equal(t.approvals[1].title, '推送测试分支');
       assert.match(t.approvals[1].detail, new RegExp(mapping.targetBranch));
       const [published] = JSON.parse(result.text).published;

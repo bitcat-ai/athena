@@ -32,6 +32,10 @@ export function RequestCard({
   const [sending, setSending] = useState(false);
   const card = useRef<HTMLDivElement>(null);
   const type = requestKind(pending);
+  const loginCheck =
+    pending.kind === 'approval' && pending.request.action === 'browser-help'
+      ? pending.request.loginCheck
+      : undefined;
   const guide =
     pending.kind === 'approval' && pending.request.action === 'browser-guide'
       ? pending.request
@@ -39,7 +43,7 @@ export function RequestCard({
 
   useEffect(() => {
     const node = card.current;
-    if (!node || !autoFocus) return;
+    if (!node || !autoFocus || loginCheck) return;
     node.scrollIntoView({ block: 'nearest' });
     // Never pull focus from text being typed, and never land on a button: a stray Enter or Space
     // must not approve anything. Input cards go to their first field, the rest to the card itself.
@@ -51,7 +55,7 @@ export function RequestCard({
     if (typing) return;
     const field = type === 'input' ? node.querySelector<HTMLElement>('input, textarea') : undefined;
     (field ?? node).focus({ preventScroll: true });
-  }, [autoFocus, type]);
+  }, [autoFocus, type, loginCheck]);
 
   const respond = async (action: string, value: Record<string, unknown>) => {
     if (sending) return;
@@ -98,6 +102,24 @@ export function RequestCard({
       label
     );
   const title = pending.kind === 'input' ? '需要你的回答' : pending.request.title;
+
+  if (loginCheck && pending.kind === 'approval') {
+    return (
+      <div className="req login-handoff" role="group" aria-label={title}
+        data-type="handoff" data-request-key={requestKey(pending)}>
+        <p role="status">{pending.request.detail}</p>
+        <div className="req-foot">
+          <Button size="sm" variant="ghost" isDisabled={sending}
+            onPress={() => void respond('agent:approval', { approved: false })}>
+            停止处理
+          </Button>
+          <Button size="sm" variant="secondary" isDisabled={sending} onPress={primary}>
+            {busyLabel('核对页面')}
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -183,7 +205,12 @@ export function RequestCard({
               {type === 'handoff' ? '停止处理' : '拒绝'}
             </Button>
             {type === 'handoff' && (
-              <Button size="sm" variant="secondary" onPress={onShowBrowser}>
+              <Button
+                size="sm"
+                variant="secondary"
+                isDisabled={sending}
+                onPress={onShowBrowser}
+              >
                 去页面完成 ↗
               </Button>
             )}

@@ -11,6 +11,8 @@ import type { ProviderSkill, ProviderSkillDiscovery } from '../shared/skills';
 
 /** Host boundary: adapters own their wire protocol, never the host's authorization. */
 export interface AgentSessionOptions {
+  codexApprovalMode?: import('../shared/codex-approval').CodexApprovalMode;
+  onPermissionsChanged?: () => void;
   generatedImageDirectory?: string;
   validateGeneratedImage?: (bytes: Buffer) => boolean;
   workspace: string;
@@ -37,6 +39,8 @@ export const previewInstructions =
   'Immediately call workbench_browser_edit once with the exact body ref provided. Insert one styled hero section (prepend), at most 8 nodes and 2000 JSON characters: brand name, headline, short copy and a button. Only the first viewport; leave all lower sections to the main assistant. Use real product copy matching the request, never placeholders, development notes or invented business results. Use compact inline styles; inherit typography from the root. No preamble, scripts, URLs, files, commands, Skills or other tools. After the tool succeeds reply only "首屏已呈现".';
 
 export interface AgentSession {
+  readonly codexApprovalMode?: import('../shared/codex-approval').CodexApprovalMode;
+  readonly codexPermissions?: import('../shared/codex-approval').CodexPermissions;
   readonly sessionId: string | undefined;
   readonly toolsFingerprint: string | undefined;
   readonly replacedSessionId: string | undefined;

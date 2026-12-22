@@ -96,7 +96,7 @@ export async function detectAgents(
 ): Promise<AgentInfo[]> {
   const directories = searchDirectories ?? (await executableDirectories());
   return Promise.all(
-    definitions.map(async ({ id, name, commands, supported }) => {
+    definitions.filter(({ id }) => process.env.ATHENA_CODEX_ONLY !== '1' || id === 'codex').map(async ({ id, name, commands, supported }) => {
       const candidates = await discoverExecutables(commands, directories);
       if (id === 'codex' && codexFallback && !candidates.includes(codexFallback))
         candidates.splice(Math.min(1, candidates.length), 0, codexFallback);
@@ -199,7 +199,9 @@ export async function detectAgents(
                       : id === 'opencode'
                         ? '支持文字、图片与网页操作；保留本机限制，文件与命令操作逐项确认'
                         : supported
-                          ? '沿用本机登录与模型服务配置，工具操作逐项确认'
+                          ? id === 'codex'
+                            ? '沿用本机登录与模型服务配置，按所选 Codex 权限模式执行'
+                            : '沿用本机登录与模型服务配置，工具操作逐项确认'
                           : '已检测到本机安装',
           };
         } catch {
